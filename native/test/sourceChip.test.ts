@@ -1,5 +1,5 @@
 // Подпись источника — не доказательство данных: «Измерено» / «Оценка» только при значении. Без распределения
-// момента (не пришло, не заполнено, недопустимо) «Сцепление» показывает «нет данных», а не «Измерено».
+// момента (не пришло, не заполнено, недопустимо) «Бездорожье» показывает «нет данных», а не «Измерено».
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -23,26 +23,27 @@ describe('presentSource', () => {
   });
 });
 
-describe('«Сцепление» с данными автомобиля: источник — не надпись на экране', () => {
+describe('«Бездорожье» с данными автомобиля: источник — не надпись на экране', () => {
   const texts = (ctx: ReturnType<typeof fakeCtx>): string[] => (ctx.shown[ctx.shown.length - 1].cv as unknown as { texts: TextCall[] }).texts.map((x) => x.s);
 
-  it('ни «Измерено», ни «Источник распределения»; передняя доля, выведенная из задней, помечена только при значении', async () => {
+  it('ни «Измерено», ни «Источник распределения»; передняя доля, выведенная из задней, помечена «оценка» только при значении', async () => {
     const tr = new FakeTransport();
     const ctx = fakeCtx(tr);
     const app = startApp(ctx, fakeKit(), syntheticAssets(), () => Date.now(), PRODUCTION);
+    const frontEst = `${T.drivetrain.frontAxle} · ${T.native.estimate}`.toUpperCase();
     try {
       await flush();
-      ctx.tab!(1);
+      ctx.tab!(0);
       await app.render();
       let tx = texts(ctx);
-      for (const s of [T.source.measured, T.source.estimated, T.traction.splitSource, T.native.frontDerived]) assert.ok(!tx.includes(s), `нет «${s}» без данных`);
+      for (const s of [T.source.measured, T.source.estimated, T.traction.splitSource, frontEst]) assert.ok(!tx.includes(s), `нет «${s}» без данных`);
       tr.feed(BDS, 'basicDataSet', { [SPLIT]: 0 });
       await app.render();
-      assert.ok(!texts(ctx).includes(T.native.frontDerived), 'не заполнено — пометки нет');
+      assert.ok(!texts(ctx).includes(frontEst), 'не заполнено — пометки нет');
       tr.feed(BDS, 'basicDataSet', { [SPLIT]: 6000 });
       await app.render();
       tx = texts(ctx);
-      assert.ok(tx.includes(T.native.frontDerived), 'передняя — производная, помечена');
+      assert.ok(tx.includes(frontEst), 'передняя — производная, помечена');
       assert.ok(!tx.includes(T.source.measured) && !tx.includes(T.traction.splitSource));
     } finally {
       app.dispose();
@@ -57,7 +58,7 @@ describe('«Камеры» с данными автомобиля: живое и
     const kit = fakeKit();
     const app = startApp(ctx, kit, syntheticAssets(), () => Date.now(), PRODUCTION);
     try {
-      ctx.tab!(4);
+      ctx.tab!(3);
       await app.render();
       const cv = ctx.shown[ctx.shown.length - 1].cv as unknown as { texts: TextCall[]; images: number[] };
       const names = T.native.cameras.names;

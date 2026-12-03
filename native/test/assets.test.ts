@@ -11,7 +11,7 @@ import { ASSET_DIR, buildImage } from '../scripts/assets';
 import { syntheticAssets } from './helpers';
 
 /** Минимальный PNG (CRC не проверяется декодером, но заполняем нулями честно как «любые»). */
-function png(w: number, h: number, colorType: number, rows: Uint8Array, opts: { depth?: number; interlace?: number } = {}): Uint8Array {
+function png(w: number, h: number, colorType: number, rows: Uint8Array, opts: { depth?: number; interlace?: number; plte?: Uint8Array; trns?: Uint8Array } = {}): Uint8Array {
   const chunk = (type: string, body: Uint8Array) => {
     const b = Buffer.alloc(12 + body.length);
     b.writeUInt32BE(body.length, 0);
@@ -25,7 +25,8 @@ function png(w: number, h: number, colorType: number, rows: Uint8Array, opts: { 
   ihdr[8] = opts.depth ?? 8;
   ihdr[9] = colorType;
   ihdr[12] = opts.interlace ?? 0;
-  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', new Uint8Array(0))]);
+  const pal = [...(opts.plte ? [chunk('PLTE', opts.plte)] : []), ...(opts.trns ? [chunk('tRNS', opts.trns)] : [])];
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), ...pal, chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', new Uint8Array(0))]);
 }
 
 function gradient(w: number, h: number, alpha = true): Rgba {
@@ -64,7 +65,7 @@ describe('кодек растров', () => {
     assert.deepEqual(rgb.data, gradient(41, 17, false).data);
   });
 
-  it('PNG: RGB и RGBA 8 бит без чересстрочности; остальное — понятная ошибка', () => {
+  it('PNG: RGB, RGBA и палитра 8 бит без чересстрочности; остальное — понятная ошибка', () => {
     const rgba = gradient(9, 5);
     const rows = filterRows(rgba.data, 9, 5, 4);
     assert.deepEqual(decodePng(png(9, 5, 6, rows)).data, rgba.data);
@@ -74,7 +75,15 @@ describe('кодек растров', () => {
     assert.equal(rgb.data[0], 77);
     assert.throws(() => decodePng(png(9, 5, 6, rows, { interlace: 1 })), /interlaced/);
     assert.throws(() => decodePng(png(9, 5, 6, rows, { depth: 16 })), /bit depth/);
-    assert.throws(() => decodePng(png(9, 5, 3, rows)), /colour type/);
+    assert.throws(() => decodePng(png(9, 5, 4, rows)), /colour type/);
+    // Палитра (так сжаты src/assets с 0.2.0): индексы → PLTE, альфа из tRNS, без tRNS — 255.
+    const idx = new Uint8Array(9 * 5).map((_, i) => i % 3);
+    const plte = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    const pal = decodePng(png(9, 5, 3, filterRows(idx, 9, 5, 1), { plte, trns: new Uint8Array([0, 128]) }));
+    assert.deepEqual(Array.from(pal.data.subarray(0, 12)), [10, 20, 30, 0, 40, 50, 60, 128, 70, 80, 90, 255]);
+    assert.equal(decodePng(png(9, 5, 3, filterRows(idx, 9, 5, 1), { plte })).data[3], 255);
+    assert.throws(() => decodePng(png(9, 5, 3, filterRows(idx, 9, 5, 1))), /PLTE/);
+    assert.throws(() => decodePng(png(9, 5, 3, filterRows(idx.map(() => 7), 9, 5, 1), { plte })), /palette index/);
     assert.throws(() => decodePng(new Uint8Array(20)), /signature/);
     assert.throws(() => decodePng(png(9, 6, 6, rows)), /expected/);
   });
@@ -94,13 +103,13 @@ describe('кодек растров', () => {
 });
 
 describe('ресурсы проекта', () => {
-  it('исходные PNG совпадают со спецификацией: размер, 8 бит, RGB/RGBA, без чересстрочности', () => {
+  it('исходные PNG совпадают со спецификацией: размер, 8 бит, RGB/RGBA/палитра, без чересстрочности', () => {
     for (const s of ASSETS) {
       const h = readIhdr(s.file);
       assert.equal(h.w, s.srcW, s.file);
       assert.equal(h.h, s.srcH, s.file);
       assert.equal(h.depth, 8, s.file);
-      assert.ok(h.type === 2 || h.type === 6, `${s.file}: colour type ${h.type}`);
+      assert.ok(h.type === 2 || h.type === 3 || h.type === 6, `${s.file}: colour type ${h.type}`);
       assert.equal(h.interlace, 0, s.file);
       assert.ok(s.w <= s.srcW && s.h <= s.srcH, `${s.key}: только уменьшение`);
       assert.ok(Math.abs(s.w / s.h - s.srcW / s.srcH) < 0.02, `${s.key}: пропорции сохранены`);

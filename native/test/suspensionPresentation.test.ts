@@ -7,17 +7,25 @@ import type {ExtraSignal} from '../src/vehicle/adapter';
 import { sensorHeightDeltas, wheelDeltaMagnitude } from '../src/vehicle/derived';
 import { createSession, ingestSample } from '../../src/domain/session';
 import { asDomain } from '../src/model/model';
-it('уровень подвески: реальные EHC коды, устаревание и неизвестный код; не шесть уровней демо', async()=>{
-  const app=startApp(fakeCtx(new FakeTransport(),{}),fakeKit(),syntheticAssets(),()=>0);
-  const state=app.model.getState();
-  const shown=(e:ExtraSignal)=>suspensionReading({...state,snapshot:{...state.snapshot,extra:{...state.snapshot.extra,ehcLevel:e}}});
-  for(const [value,label] of [[2,'низкий'],[8,'стандарт'],[16,'высокий']] as const){
-    assert.equal(shown({value,quality:'valid',updatedAt:100}).text,label);
-    assert.equal(shown({value,quality:'stale',updatedAt:100}).ok,false);
+import { OffroadEstimator } from '../src/vehicle/estimate';
+it('уровень подвески: EHC коды → уровень (измерено), устаревание и неизвестный код; без EHC — оценка по высотам', () => {
+  const est = new OffroadEstimator();
+  const app = startApp(fakeCtx(new FakeTransport(), {}), fakeKit(), syntheticAssets(), () => 0);
+  try {
+    const state = app.model.getState();
+    const shown = (e: ExtraSignal) => {
+      const signals = est.apply(state.snapshot.signals, { ...state.snapshot.extra, ehcLevel: e }, 1000);
+      return suspensionReading({ ...state, snapshot: { ...state.snapshot, signals } });
+    };
+    for (const [value, label] of [[2, 'Низкий −20'], [8, 'Норма'], [16, 'Высокий +20']] as const) {
+      assert.equal(shown({ value, quality: 'valid', updatedAt: 900 }).text, label);
+      assert.equal(shown({ value, quality: 'stale', updatedAt: 900 }).ok, false);
+    }
+    assert.equal(shown({ value: 4, quality: 'valid', updatedAt: 900 }).ok, false);
+    assert.equal(shown({ value: null, quality: 'unavailable', updatedAt: null }).ok, false);
+  } finally {
+    app.dispose();
   }
-  assert.equal(shown({value:4,quality:'valid',updatedAt:100}).ok,false);
-  assert.equal(shown({value:null,quality:'unavailable',updatedAt:null}).ok,false);
-  await app.dispose();
 });
 
 it('данные G07: разницы только из одного пригодного ответа, сессия считает пики датчиков и отклонений DSC', () => {

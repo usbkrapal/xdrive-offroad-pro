@@ -149,7 +149,7 @@ export function wrapText(cv: Surface, s: string, size: number, maxWidth: number,
   return lines;
 }
 
-const numFont = (s: string): TextOpts['font'] => (NUM_OK.test(s) ? 'num' : 'label');
+export const numFont = (s: string): TextOpts['font'] => (NUM_OK.test(s) ? 'num' : 'label');
 
 /** Число цифровым шрифтом, если все символы есть в атласе, иначе обычным. */
 export function numText(cv: Surface, s: string, x: number, y: number, size: number, c: Color, align: TextOpts['align'] = 'left'): number {

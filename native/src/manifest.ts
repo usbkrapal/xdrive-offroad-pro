@@ -59,7 +59,7 @@ export function buildManifest(): Record<string, unknown> {
   return {
     id: APP_ID,
     title: APP_TITLE,
-    description: 'xDrive Offroad Pro — офроуд-монитор: рельеф, сцепление, подвеска, системы, камеры. Только чтение данных автомобиля; неподтверждённые сигналы — «нет данных».',
+    description: 'xDrive Offroad Pro — офроуд-монитор: крен и тангаж, буксование и подтормаживание колёс, подвеска, момент по осям, DSC/HDC, камеры. Только чтение данных автомобиля; оценки помечены.',
     version: APP_VERSION,
     vendor: 'custom',
     loggingId: LOGGING_ID,

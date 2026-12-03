@@ -84,9 +84,12 @@ export const GRAPHIC = 'MAIN_GFX';
 export const SOFTWARE_FPS = 5;
 export const DATA_FRAME_MS = 200;
 /** Индекс страницы «Камеры» (PAGES). */
-export const CAMERA_PAGE = 4;
+export const CAMERA_PAGE = 3;
 /** Индекс страницы «Системы» (PAGES). */
-export const SYSTEMS_PAGE = 3;
+export const SYSTEMS_PAGE = 2;
+
+/** Ключ настроек с калибровкой оценок (vehicle/estimate.ts). */
+export const CALIB_SETTING = 'xopCalibration';
 
 /** Значения скрытых настроек, которые ведёт приложение (интерфейса настроек нет). */
 export const SETTING_VALUES = { dataSource: 'vehicle', layout: 'full', renderer: 'auto' } as const;
@@ -232,7 +235,14 @@ export function startApp(ctx: MguCtx, kit: Kit, assets: AssetsModule | null, now
   if (dev.demo || dev.diagnostics) log.warn(`developer access: ${dev.demo ? `demo data (${scenario})` : 'vehicle data'}${dev.diagnostics ? ', diagnostics' : ''}`);
   const model = new NativeModel(
     // пятый аргумент (опрос геттерами, потеря провайдера) — до вендорного signals.js (native/src/vehicle/INTEGRATION.md)
-    { now, watch: (iface, inst, handlers, l, opts) => ctx.signals.watch(iface, inst, handlers, l, opts), log, tasu: tasuSignals(ctx) },
+    {
+      now,
+      watch: (iface, inst, handlers, l, opts) => ctx.signals.watch(iface, inst, handlers, l, opts),
+      log,
+      tasu: tasuSignals(ctx),
+      // калибровка оценок (нуль крена/тангажа, высоты «Нормы») — в data/settings.json приложения
+      calib: { load: () => settings.get(CALIB_SETTING), save: (c) => settings.set(CALIB_SETTING, c ? JSON.stringify(c) : null) },
+    },
     mode,
     scenario,
   );
@@ -356,6 +366,8 @@ export function startApp(ctx: MguCtx, kit: Kit, assets: AssetsModule | null, now
       toggleCamera: () => { cameraExpanded = !cameraExpanded; kick(); return render(); },
       button,
       newSession,
+      calibrate: () => (model.calibrate(), kick(), render()),
+      resetCalibration: () => (model.resetCalibration(), kick(), render()),
       openDiagnostics: dev.diagnostics && ctx.sheet ? () => (openDiagnostics(), null) : null,
       liveCamera: mode === 'vehicle' ? (id, x, y, w, h) => liveCamera(id, x, y, w, h, cv) : null,
     };
@@ -376,7 +388,7 @@ export function startApp(ctx: MguCtx, kit: Kit, assets: AssetsModule | null, now
   const setPage = (i: number) => {
     page = ((i % PAGES.length) + PAGES.length) % PAGES.length;
     lastRenderedAt = -Infinity;
-    const views: readonly PollingView[] = ['terrain', 'traction', 'suspension', 'systems', 'cameras'];
+    const views: readonly PollingView[] = ['offroad', 'wheels', 'systems', 'cameras'];
     if (page !== CAMERA_PAGE) cameraExpanded = false;
     model.setView(views[page]);
     updateCameras();

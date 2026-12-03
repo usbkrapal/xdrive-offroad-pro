@@ -97,7 +97,10 @@ export function filterRows(px: Uint8Array, w: number, h: number, bpp: number): U
   return out;
 }
 
-/** PNG 8 бит RGB (тип 2) или RGBA (тип 6), без чересстрочности → RGBA. Всё остальное — ошибка. */
+/**
+ * PNG 8 бит RGB (тип 2), RGBA (тип 6) или палитра (тип 3, PLTE + необязательный tRNS — так сжаты исходники src/assets
+ * с 0.2.0), без чересстрочности → RGBA. Всё остальное — ошибка.
+ */
 export function decodePng(buf: Uint8Array): Rgba {
   for (let i = 0; i < 8; i++) if (buf[i] !== PNG_SIG[i]) throw new Error('png: bad signature');
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -106,6 +109,8 @@ export function decodePng(buf: Uint8Array): Rgba {
   let h = 0;
   let colorType = -1;
   const idat: Uint8Array[] = [];
+  let plte: Uint8Array | null = null;
+  let trns: Uint8Array | null = null;
   let seenEnd = false;
   while (p + 8 <= buf.length) {
     const len = view.getUint32(p);
@@ -122,9 +127,14 @@ export function decodePng(buf: Uint8Array): Rgba {
       const interlace = buf[p + 20];
       if (!(w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE)) throw new Error(`png: unsupported size ${w}x${h}`);
       if (depth !== 8) throw new Error(`png: bit depth ${depth} is not supported (8 only)`);
-      if (colorType !== 2 && colorType !== 6) throw new Error(`png: colour type ${colorType} is not supported (RGB/RGBA only)`);
+      if (colorType !== 2 && colorType !== 3 && colorType !== 6) throw new Error(`png: colour type ${colorType} is not supported (RGB/RGBA/palette only)`);
       if (compression !== 0 || filter !== 0) throw new Error('png: unknown compression/filter method');
       if (interlace !== 0) throw new Error('png: interlaced images are not supported');
+    } else if (type === 'PLTE') {
+      if (len % 3 !== 0 || len === 0 || len > 768) throw new Error('png: bad PLTE');
+      plte = body;
+    } else if (type === 'tRNS') {
+      trns = body;
     } else if (type === 'IDAT') {
       idat.push(body);
     } else if (type === 'IEND') {
@@ -134,10 +144,26 @@ export function decodePng(buf: Uint8Array): Rgba {
     p += 12 + len;
   }
   if (!w || !seenEnd || !idat.length) throw new Error('png: missing IHDR/IDAT/IEND');
-  const bpp = colorType === 6 ? 4 : 3;
+  if (colorType === 3 && !plte) throw new Error('png: palette image without PLTE');
+  const bpp = colorType === 6 ? 4 : colorType === 3 ? 1 : 3;
   const raw = new Uint8Array(zlib.inflateSync(Buffer.concat(idat.map((b) => Buffer.from(b.buffer, b.byteOffset, b.byteLength)))));
   const px = unfilter(raw, w, h, bpp);
+  if (colorType === 3) return { w, h, data: expandPalette(px, w * h, plte as Uint8Array, trns) };
   return { w, h, data: bpp === 4 ? px : expandRgb(px, w * h) };
+}
+
+function expandPalette(px: Uint8Array, n: number, plte: Uint8Array, trns: Uint8Array | null): Uint8Array {
+  const count = plte.length / 3;
+  const out = new Uint8Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    const k = px[i];
+    if (k >= count) throw new Error(`png: palette index ${k} out of range`);
+    out[i * 4] = plte[k * 3];
+    out[i * 4 + 1] = plte[k * 3 + 1];
+    out[i * 4 + 2] = plte[k * 3 + 2];
+    out[i * 4 + 3] = trns && k < trns.length ? trns[k] : 255;
+  }
+  return out;
 }
 
 function expandRgb(px: Uint8Array, n: number): Uint8Array {

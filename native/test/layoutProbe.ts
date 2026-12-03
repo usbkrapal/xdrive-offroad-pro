@@ -1,6 +1,6 @@
 // Проверка вёрстки на настоящем рантайме kit (record.js Recorder + кириллический атлас, как в пакете --language ru):
 // каждая страница при крайних значениях и каждом состоянии качества; прямоугольник каждого текста — объединение его
-// глифов из записи (op 11), а не оценка ширины. Используется тестом layoutFit.test.ts и скриптом снимков preview-0.1.8.
+// глифов из записи (op 11), а не оценка ширины. Используется тестом layoutFit.test.ts и скриптом снимков preview.
 
 import { startApp, type AppHandle } from '../src/app';
 import { PRODUCTION, type DevAccess } from '../src/devAccess';

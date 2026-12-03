@@ -64,12 +64,11 @@ const TIMEOUT_MAX_MS = 30000;
 /** Начальная оценка длительности одного запроса, мс (затем — скользящее среднее измеренных). */
 const COST_START_MS = 300;
 
-export type PollingView = 'terrain' | 'traction' | 'suspension' | 'systems' | 'cameras';
+export type PollingView = 'offroad' | 'wheels' | 'systems' | 'cameras';
 const VIEW_TARGETS: Record<PollingView, readonly string[]> = {
-  terrain: ['temperature.gearboxC', 'rideHeightSensor.', 'ehcLevel', 'pitchVsAxlesDeg', 'xdrive.', 'rearLock.'],
-  traction: ['wheelSpeed.', 'wheelDelta.', 'brakePressure.', 'xdrive.', 'rearLock.'],
-  suspension: ['rideHeightSensor.', 'ehcLevel'],
-  systems: ['temperature.gearboxC', 'driveMode', 'dsc.', 'hdc.'],
+  offroad: ['imu.', 'wheelSpeed.', 'wheelDelta.', 'brakePressure.', 'rideHeightSensor.', 'ehcLevel', 'xdrive.', 'lmv.', 'dsc.', 'hdc.', 'driveMode'],
+  wheels: ['wheelSpeed.', 'wheelDelta.', 'brakePressure.', 'rearLock.'],
+  systems: ['temperature.gearboxC', 'driveMode', 'dsc.', 'hdc.', 'rearLock.', 'imu.', 'rideHeightSensor.'],
   cameras: [],
 };
 
@@ -226,7 +225,9 @@ export class UdsReader {
   private basePeriod(e: EcuState, rec: RecordSpec): number {
     const normal = e.ident !== 'accepted' ? UNVERIFIED_PERIOD_MS
       : rec.diagnosticOnly ? Math.max(rec.periodMs, DIAGNOSTIC_PERIOD_MS)
-      : rec.outputs.length ? REQUESTED_DATA_PERIOD_MS : rec.periodMs;
+      // 0.2.0: показываемые записи — со своим периодом (наклон, колёса, тормоз — 200…250 мс; температуры — секунды),
+      // но не чаще REQUESTED_DATA_PERIOD_MS: медленные величины не отнимают шину у быстрых.
+      : Math.max(rec.outputs.length ? REQUESTED_DATA_PERIOD_MS : 0, rec.periodMs);
     const st = e.recs.get(rec.schema.did);
     // Отвергнутый DID / несовместимый формат уже читается редко. Нельзя резервировать для него
     // исходный быстрый период: на G07 отказ D8EC замедлял все исправные показания.

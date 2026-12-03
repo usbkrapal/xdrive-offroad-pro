@@ -62,8 +62,56 @@ export const nativeRu = {
     dtc: { on: 'вкл', off: 'выкл' },
     hdc: { 0: 'недоступен', 1: 'доступен' } as Readonly<Record<number, string>>,
   },
-  /** Передняя доля распределения — производная (100 − задняя), если задняя измерена. */
-  frontDerived: 'передняя — оценка',
+  /** 0.2.0: вкладки и подписи экранов «Бездорожье», «Колёса», «Системы». */
+  tabs: { offroad: 'Бездорожье', wheels: 'Колёса', systems: 'Системы', cameras: 'Камеры' },
+  estimate: 'оценка',
+  notCalibrated: 'без калибровки',
+  offroad: {
+    suspension: 'Подвеска',
+    level: 'Уровень',
+    fromNormal: 'от нормы, мм',
+    needCalib: 'высоты — после калибровки («Системы»)',
+    split: 'Момент по осям',
+    front: 'Перед',
+    rear: 'Зад',
+    assists: 'Ассистенты',
+    dsc: 'DSC',
+    hdc: 'HDC',
+    mode: 'Режим',
+    slipping: 'буксует',
+    braking: 'тормоз',
+    legendSlip: 'буксует',
+    legendBrake: 'подтормаживает электроника',
+    legendBoth: 'мигает — оба сразу',
+  },
+  dscState: { on: 'ВКЛ', dtc: 'DTC', off: 'ВЫКЛ' },
+  hdcState: { off: 'недоступен', standby: 'доступен', active: 'работает' } as Readonly<Record<string, string>>,
+  levels: { loading: 'Погрузка −40', sport: 'Низкий −20', normal: 'Норма', high: 'Высокий +20', offroad: 'Бездорожье +40', dynamic: 'Динамичный', unknown: 'Неизвестно' } as Readonly<Record<string, string>>,
+  wheels: {
+    slip: 'Буксование',
+    brake: 'Подтормаживание',
+    brakeOn: 'да',
+    brakeOff: 'нет',
+    brakeDriver: 'тормозит водитель',
+    tyres: 'Давление шин',
+    diff: 'Задний дифференциал',
+    lock: 'Блокировка',
+    lockOil: 'Масло',
+  },
+  systems: {
+    drive: 'Трансмиссия',
+    temps: 'Температуры',
+    diffOil: 'Масло редуктора',
+    calib: 'Калибровка',
+    calibHow: 'Ровная площадка, уровень подвески «Норма», машина стоит. Записывает нуль крена/тангажа и высоты подвески.',
+    calibDo: 'Калибровать',
+    calibReset: 'Сбросить',
+    calibNone: 'Не выполнялась: крен/тангаж — от датчика без поправки, высот от нормы нет',
+    calibAt: 'Выполнена',
+    calibNoTouch: 'Кнопки доступны при касании экрана',
+    tilt: 'наклон',
+    heights: 'высоты',
+  },
   /**
    * Почему касания нет (запасной путь: панель HMI «Далее»/«Назад»). Только в журнал приложения, не на экран.
    */
@@ -95,4 +143,4 @@ export type NativeStrings = typeof nativeRu;
 export const T = { ...ru, native: nativeRu };
 export type Dict = typeof T;
 
-export const TAB_LABELS: readonly string[] = [ru.tabs.terrain, ru.tabs.traction, ru.tabs.suspension, ru.tabs.systems, ru.tabs.cameras];
+export const TAB_LABELS: readonly string[] = [nativeRu.tabs.offroad, nativeRu.tabs.wheels, nativeRu.tabs.systems, nativeRu.tabs.cameras];

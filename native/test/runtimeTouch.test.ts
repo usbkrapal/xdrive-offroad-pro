@@ -266,7 +266,7 @@ describe('mgu-render/1 с касанием, 1920 × 720: kit ведёт экра
     assert.equal(inputNote(d.own(), d as unknown as DisplayApi), null);
   });
 
-  it('шапка в кадре рендереру: полосы + «Terrain Monitor» / «xDrive Offroad Pro» целиком, затем 5 вкладок; ни «Настроек», ни бейджа режима', async () => {
+  it('шапка в кадре рендереру: полосы + «Terrain Monitor» / «xDrive Offroad Pro» целиком, затем 4 вкладки; ни «Настроек», ни бейджа режима', async () => {
     const d = r.display;
     assert.equal(d.brand, HEADER_BRAND);
     const tabs = d.chromeRec!.tabRects;
@@ -304,7 +304,7 @@ describe('mgu-render/1 с касанием, 1920 × 720: kit ведёт экра
   });
 
   it('тап по каждой вкладке (экранные px шапки → PLACE) открывает её страницу; кадр уходит', async () => {
-    for (const i of [1, 2, 3, 4, 0]) {
+    for (const i of [1, 2, 3, 0]) {
       const tab = r.display.chromeRec!.tabRects.find((q) => q.i === i)!;
       const before = r.srv.of(MSG.FRAME).length;
       const [sx, sy] = center(tab);
@@ -317,7 +317,7 @@ describe('mgu-render/1 с касанием, 1920 × 720: kit ведёт экра
 
   it('обычный запуск: на страницах нет кнопки диагностики, лист не открывается', async () => {
     const d = r.display;
-    for (const i of [0, 1, 2, 3, 4]) {
+    for (const i of [0, 1, 2, 3]) {
       r.app.setPage(i);
       await r.render();
       assert.ok(!(d.pageTargets || []).some((q) => q.key === 'dev-diagnostics'), `страница ${i}`);
@@ -328,7 +328,7 @@ describe('mgu-render/1 с касанием, 1920 × 720: kit ведёт экра
     await r.render();
   });
 
-  it('ширина шапки: знак и 5 вкладок без бейджа, до угла статуса', async () => {
+  it('ширина шапки: знак и 4 вкладки без бейджа, до угла статуса', async () => {
     const d = r.display;
     await r.render();
     assert.equal(d.chromeRec!.tabRects.length, TAB_LABELS.length);
@@ -345,7 +345,7 @@ describe('XOP_DEV=demo,diag: демо помечено, лист диагнос�
   });
   after(() => r.close());
 
-  it('бейджи ДЕМО (+ ПАУЗА) помещаются в шапку со знаком и 5 вкладками', async () => {
+  it('бейджи ДЕМО (+ ПАУЗА) помещаются в шапку со знаком и 4 вкладками', async () => {
     const d = r.display;
     for (const paused of [false, true]) {
       r.app.model.setPaused(paused);
@@ -359,7 +359,7 @@ describe('XOP_DEV=demo,diag: демо помечено, лист диагнос�
 
   it('«Системы» → кнопка «Диагностика» → лист; «Назад» закрывает; вкладка над листом — к странице', async () => {
     const d = r.display;
-    r.app.setPage(3);
+    r.app.setPage(2);
     await r.render();
     const btn = (d.pageTargets || []).find((q) => q.key === 'dev-diagnostics');
     assert.ok(btn, 'кнопка есть');
@@ -371,10 +371,10 @@ describe('XOP_DEV=demo,diag: демо помечено, лист диагнос�
     assert.equal(d.sheet, null, '«Назад» закрыл');
     await r.tapLogical(...center(btn!));
     assert.ok(d.sheet);
-    const camTab = d.chromeRec!.tabRects.find((q) => q.i === 4)!;
+    const camTab = d.chromeRec!.tabRects.find((q) => q.i === 3)!;
     await r.tapScreen(...center(camTab));
     assert.equal(d.sheet, null);
-    assert.equal(r.app.page(), 4);
+    assert.equal(r.app.page(), 3);
     await r.render();
   });
 });
@@ -465,7 +465,7 @@ describe('быстрые переключения при занятом ренд
       };
       d._focus({ k: 'tab:0', tab: 0 });
       const sent = r.srv.of(MSG.FRAME).length;
-      for (const i of [1, 2, 3, 4, 1, 2, 3, 4, 2, 1, 4, 3]) {
+      for (const i of [1, 2, 3, 0, 1, 2, 3, 0, 2, 1, 0, 3]) {
         const tab = r.display.chromeRec!.tabRects.find((q) => q.i === i)!;
         const [x, y] = center(tab);
         await r.tapScreen(x, y);

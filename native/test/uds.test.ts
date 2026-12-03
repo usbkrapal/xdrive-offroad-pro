@@ -579,8 +579,8 @@ describe('UDS: схемы вариантов (точные длины, недо�
     const spec = ECUS.find((e) => e.key === 'ACSM')!;
     const known = recordsFor(spec, '0F2040')[0];
     assert.equal(known.schema, ACSM5_IMU);
-    assert.equal(known.diagnosticOnly, true);
-    assert.deepEqual(known.outputs, [], 'на приборы углов выхода нет');
+    assert.ok(!known.diagnosticOnly, '0.2.0: ускорения идут в оценку наклона');
+    assert.deepEqual(known.outputs.map((o) => [o.value, o.target]), [['accX', { kind: 'extra', id: 'imu.accX' }], ['accY', { kind: 'extra', id: 'imu.accY' }], ['accZ', { kind: 'extra', id: 'imu.accZ' }]], 'на приборы — только ускорения (углы считает estimate.ts)');
     assert.equal(recordsFor(spec, '0F28C0')[0].schema, ACSM_IMU_RAW, 'другой вариант не разбирается этой схемой');
   });
   it('DBE4: границы качества 9/10/50/51; > 100 — вне диапазона; знак сохраняется; Δ к опорной — только при качестве > 50 на всех', () => {
@@ -748,9 +748,9 @@ describe('UDS: записи по варианту и ответ «нет отв�
     assert.equal(val('temperature.gearboxC').value, 86);
     assert.equal(val('wheelSpeed.FL').value, 15);
     assert.equal(val('brakePressure.system').value, 150);
-    assert.equal(val('dsc.fdr').value, null, 'кандидат: квалификаторы не опубликованы');
-    assert.match(String(val('dsc.fdr').reason), /только кандидат/);
-    assert.equal(val('hdc.available').value, null);
+    // 0.2.0: квалификаторы не опубликованы — известный код идёт кандидатом в величину, на экране помечен «оценка»
+    assert.equal(val('dsc.fdr').value, 3);
+    assert.ok([0, 1].indexOf(val('hdc.available').value as number) >= 0, `hdc ${val('hdc.available').value}`);
     assert.equal(val('driveMode').value, 0x0c);
     assert.equal(val('rearLock.torqueNm').value, 300);
     assert.equal(val('rearLock.targetNm').value, 200);
@@ -867,19 +867,21 @@ describe('UDS: расписание на последовательной шин
     it(`задержка ответа ${latencyMs} мс: показываемые величины не устаревают между чтениями; молчащие GHAS/ACSM не отнимают шину`, async () => {
       const { r, out, run } = g07Bus({ latencyMs });
       await run(180000);
-      for (const id of ['wheelSpeed.FL', 'rideHeightSensor.FL', 'brakePressure.system', 'temperature.gearboxC', 'driveMode', 'pitchVsAxlesDeg']) {
+      for (const id of ['wheelSpeed.FL', 'rideHeightSensor.FL', 'brakePressure.system', 'temperature.gearboxC', 'driveMode', 'dsc.fdr']) {
         const w = worst(out, id, 30000);
         assert.ok(w.n >= 5, `${id}: значения идут (${w.n})`);
         assert.ok(w.ratio <= 1, `${id}: промежуток между чтениями ${w.ratio.toFixed(2)} × срок свежести (бюджет ${JSON.stringify(r.bus())})`);
       }
-      // кандидаты (квалификаторы не описаны) — «нет данных», не ошибка
+      // кандидаты (квалификаторы не описаны) — с 0.2.0 значением (на экране «оценка»), не ошибка
       const fdr = out.filter((o) => o.target.id === 'dsc.fdr').slice(-1)[0];
-      assert.ok(fdr && fdr.absent && fdr.value === null, 'DSC FDR: нет данных (кандидат), не недопустимое значение');
+      assert.ok(fdr && fdr.value !== null, 'DSC FDR: код состояния кандидатом');
       const lmv = out.filter((o) => o.target.id === 'xdrive.frontTorqueNm').slice(-1)[0];
       assert.ok(lmv && lmv.absent, 'LMV: момент не установлен — нет данных');
       // записи «только диагностика» — редко
       const eps = r.diagnostics().find((e) => e.key === 'EPS')!.records[0];
       assert.ok(eps.periodMs >= 20000, `EPS DB57 только диагностика: ${eps.periodMs} мс`);
+      const bdc = r.diagnostics().find((e) => e.key === 'BDC')!.records.find((x) => x.did === 'D54D')!;
+      assert.ok(bdc.periodMs >= 20000, `BDC D54D (кузов к осям) с 0.2.0 только диагностика: ${bdc.periodMs} мс`);
     });
   }
 
@@ -916,7 +918,7 @@ describe('UDS: расписание на последовательной шин
   it('общая цель 5 Гц сохраняется при смене вкладок, фоновые показания не голодают, отказы сохраняют отсрочку', async () => {
     const all = g07Bus({ latencyMs: 200, refusedDid: '76:d8ec' });
     const focused = g07Bus({ latencyMs: 200, refusedDid: '76:d8ec' });
-    focused.r.setView('traction');
+    focused.r.setView('wheels');
     await all.run(180000);
     await focused.run(180000);
     const before = intervals(all.out, 'wheelSpeed.FL', 30000);
@@ -928,7 +930,7 @@ describe('UDS: расписание на последовательной шин
     }
     const level = focused.r.diagnostics().find((e) => e.key === 'VDP')!.records.find((x) => x.did === 'D8EC')!;
     const failures = level.failed;
-    focused.r.setView('suspension');
+    focused.r.setView('offroad');
     await focused.run(181000);
     const afterLevel = focused.r.diagnostics().find((e) => e.key === 'VDP')!.records.find((x) => x.did === 'D8EC')!;
     assert.ok(afterLevel.failed <= failures + 1 && afterLevel.periodMs >= 30000);

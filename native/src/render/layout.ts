@@ -12,24 +12,22 @@ export const Y1 = H - 6;
 /** Запас разрешения растров относительно логических пикселей (≈ масштаб kit на 1920 × 720). */
 export const TEX_SCALE = 1.25;
 
-/** Рельеф: колонка приборов, сцена привода, правая колонка — на всю высоту (нижней полосы нет). */
+/** «Бездорожье»: колонка приборов, сцена привода, правая колонка панелей — на всю высоту. */
 const STAGE_H = Y1 - Y0;
+const DIALS_W = 372;
+const SIDE_W = 400;
 export const TERRAIN = {
-  dials: { x: M, w: 392 },
-  stage: { x: M + 392 + GAP, y: Y0, w: 780, h: STAGE_H },
-  side: { x: W - M - 392, w: 392 },
+  dials: { x: M, w: DIALS_W },
+  stage: { x: M + DIALS_W + GAP, y: Y0, w: W - 2 * M - DIALS_W - SIDE_W - 2 * GAP, h: STAGE_H },
+  side: { x: W - M - SIDE_W, w: SIDE_W },
 } as const;
 
 /** Прибор тангажа/крена: радиус ободка (логические px) — от него считаются все размеры. */
 export const DIAL_R = 92;
 
-/** Сцена привода: высота рендера на «Рельефе» и на «Сцеплении». */
+/** Сцена привода: высота рендера на «Бездорожье» (под ней — легенда) и на «Колёсах» (малая, по центру). */
 export const XRAY_H_TERRAIN = TERRAIN.stage.h - 30;
-export const XRAY_H_TRACTION = 300;
-
-/** Схема сверху: «Подвеска» (крупно) и «Системы» (в панели шин). */
-export const TOPDOWN_H_SUSPENSION = 362;
-export const TOPDOWN_H_SYSTEMS = 236;
+export const XRAY_H_WHEELS = 250;
 
 /**
  * Камеры в ряд, как стоят на машине: левая — передняя (крупно, по центру) — правая, 16:9. Подпись над кадром.

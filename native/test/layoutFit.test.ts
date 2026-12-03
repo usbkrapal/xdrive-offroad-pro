@@ -1,4 +1,4 @@
-// Вёрстка 0.1.8 на настоящем Recorder kit с кириллическим атласом: все пять вкладок (данные автомобиля и демо),
+// Вёрстка на настоящем Recorder kit с кириллическим атласом: все четыре вкладки (данные автомобиля и демо),
 // каждое состояние качества («Нет данных», «Устарело», «Ошибка данных») и крайние значения; масштаб текста 1 (HMI 1600 × 520,
 // программный путь и стандартная раскладка) и 1,164 (полноэкранная 1920 × 720); без места под страницей и с ним (49 px kit).
 // Никакой текст не шире своей ячейки, не выходит за панель и видимую область, не накладывается на другой текст.
@@ -11,7 +11,7 @@ import { FIT_MIN_PX, panel, setLayoutProbe, text, type LayoutProbe } from '../sr
 import { glyphBox, layoutViolations, probeRig, type ProbeRig, type Variant } from './layoutProbe';
 import { THEME } from './helpers';
 
-const PAGES = ['Рельеф', 'Сцепление', 'Подвеска', 'Системы', 'Камеры'];
+const PAGES = ['Бездорожье', 'Колёса', 'Системы', 'Камеры'];
 const VARIANTS: Variant[] = ['valid', 'unavailable', 'stale', 'invalid'];
 const SURFACES = [
   { name: 'HMI 1600×520 (программный путь / стандартная)', textScale: 1, extra: 0, own: false },
@@ -26,7 +26,7 @@ describe('вёрстка: данные автомобиля, все вкладк
   for (const sf of SURFACES) {
     it(sf.name, async () => {
       const all: string[] = [];
-      for (let p = 0; p < 5; p++) {
+      for (let p = 0; p < PAGES.length; p++) {
         for (const v of VARIANTS) {
           const fp = await rig.frame(p, v, sf.textScale, sf.extra, sf.own);
           assert.ok(fp.texts.length > 3, `${PAGES[p]}/${v}: текст нарисован`);
@@ -44,7 +44,7 @@ describe('вёрстка: демо разработчика (все сценар
   after(() => rig.close());
   it('пять вкладок, 1600×520 и 1920×720', async () => {
     const all: string[] = [];
-    for (const sf of SURFACES) for (let p = 0; p < 5; p++) {
+    for (const sf of SURFACES) for (let p = 0; p < PAGES.length; p++) {
       const fp = await rig.frame(p, null, sf.textScale, sf.extra, sf.own);
       for (const e of layoutViolations(fp, FIT_MIN_PX)) all.push(`${PAGES[p]}/${sf.name}: ${e}`);
     }

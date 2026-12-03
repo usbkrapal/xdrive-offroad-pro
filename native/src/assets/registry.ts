@@ -9,7 +9,7 @@ import { CAMERA_THUMB, TEX_SCALE } from '../render/layout';
 
 export type CameraKey = 'cameraFront' | 'cameraLeft' | 'cameraRight';
 const THUMB_ID: Record<CameraKey, number> = { cameraFront: IMAGE_ID.thumbFront, cameraLeft: IMAGE_ID.thumbLeft, cameraRight: IMAGE_ID.thumbRight };
-type Uploadable = 'xray' | 'topdownLarge' | 'topdownSmall' | CameraKey;
+type Uploadable = 'xray' | CameraKey;
 
 export interface Uploaded {
   readonly id: number;

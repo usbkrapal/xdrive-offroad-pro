@@ -415,29 +415,29 @@ describe('рендерер сам снимает слой (covered / yield / dea
 
   it('пять касаний открытой «Системы» открывают лист поддержки: ни одно касание не остаётся без ответа', async () => {
     await settled(s, 'запуск', 0);
-    await tapTab(s, 3);
-    await settled(s, 'системы', 3);
+    await tapTab(s, 2);
+    await settled(s, 'системы', 2);
     await sleep(3100); // окно жеста после перехода истекло
     for (let k = 0; k < 5; k++) {
       mon.input(`жест ${k}`);
-      await tapTab(s, 3);
+      await tapTab(s, 2);
       await sleep(80);
     }
     assert.deepEqual(mon.deafEvents, [], 'mgu-render не перевёл бы ввод в HMI');
     assert.ok(s.d.sheet, 'лист поддержки открыт пятым касанием');
     s.d.closeSheet();
-    await settled(s, 'лист закрыт', 3);
+    await settled(s, 'лист закрыт', 2);
   });
 
   it('всплывающее окно HMI (covered): рендерер снял слой на 2,5 с — переподключений нет, затем полная поверхность', async () => {
     const conns = s.srv.conns.length;
     await offScreen(2500, true);
-    await settled(s, 'после всплывающего окна', 3);
+    await settled(s, 'после всплывающего окна', 2);
     assert.equal(s.srv.conns.length, conns, 'переподключений нет');
   });
 
   it('камера HMI (yield) или 10 с «глухоты» (deaf): слой снят 7 с — дольше прежнего порога переподключения 6 с', async () => {
-    for (const page of [0, 4]) {
+    for (const page of [0, 3]) {
       await tapTab(s, page);
       await settled(s, `вкладка ${page}`, page);
       const conns = s.srv.conns.length;
@@ -446,7 +446,7 @@ describe('рендерер сам снимает слой (covered / yield / dea
       await settled(s, `слой вернулся на ${page}`, page);
       assert.equal(s.srv.conns.length, conns, `${page}: переподключений нет (0.1.7 переподключался через 6 с)`);
       assert.ok(s.softImages.length - soft <= 2, `${page}: в HMI не более одной картинки (+ фон после возврата): ${s.softImages.length - soft}`);
-      if (page === 4) assertCameraVideos(s, 'камеры после возврата слоя', false, 'front');
+      if (page === 3) assertCameraVideos(s, 'камеры после возврата слоя', false, 'front');
     }
   });
 });
@@ -461,7 +461,7 @@ describe('полноэкранная раскладка: все вкладки �
   it('PLACE (смещение страницы) не меняется при переходах между вкладками', async () => {
     await settled(s, 'запуск', 0);
     const oys: number[] = [];
-    for (const i of [0, 1, 2, 3, 4, 0, 4]) {
+    for (const i of [0, 1, 2, 3, 0, 3]) {
       await tapTab(s, i);
       await settled(s, `вкладка ${i}`, i);
       oys.push(s.d.place!.oy);
@@ -479,36 +479,36 @@ describe('серия переключений: интерфейс не проп�
 
   it('все вкладки касанием, затем контроллером', async () => {
     await settled(s, 'запуск', 0);
-    for (const i of [1, 2, 3, 4, 0, 4, 2, 3, 1, 0]) {
+    for (const i of [1, 2, 3, 0, 3, 2, 1, 0]) {
       await tapTab(s, i);
       await settled(s, `вкладка ${i} касанием`, i);
     }
     // контроллер: первый поворот — на текущую вкладку, дальше по одной, нажатие открывает
     ccu(s, 1);
     await sleep(30);
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 3; i++) {
       ccu(s, 1, true);
       await settled(s, `вкладка ${i} контроллером`, i);
     }
   });
 
   it('камеры: выбор каждой касанием, увеличение и возврат; контроллером', async () => {
-    await tapTab(s, 4);
-    await settled(s, 'камеры', 4);
+    await tapTab(s, 3);
+    await settled(s, 'камеры', 3);
     assertCameraVideos(s, 'три окна', false, 'front');
     for (const id of ['left', 'right', 'front'] as const) {
       const t = s.d.pageTargets!.find((q) => q.key === `camera:${id}`)!;
       assert.ok(t, `цель камеры ${id}`);
       await tap(s, t.x + t.w / 2, t.y + t.h / 2);
-      await settled(s, `выбрана ${id}`, 4);
+      await settled(s, `выбрана ${id}`, 3);
       assertCameraVideos(s, `выбрана ${id}`, false, id);
       const main = s.d.pageTargets!.find((q) => q.key === `camera:${id}`)!;
       await tap(s, main.x + main.w / 2, main.y + main.h / 2);
-      await settled(s, `развёрнута ${id}`, 4);
+      await settled(s, `развёрнута ${id}`, 3);
       assertCameraVideos(s, `развёрнута ${id}`, true, id);
       const back = s.d.pageTargets!.find((q) => q.key === `camera:${id}`)!;
       await tap(s, back.x + back.w / 2, back.y + back.h / 2);
-      await settled(s, `возврат к трём (${id})`, 4);
+      await settled(s, `возврат к трём (${id})`, 3);
       assertCameraVideos(s, `возврат к трём (${id})`, false, id);
     }
     // контроллер: вкладки → цели страницы; нажатие на большом окне разворачивает
@@ -516,15 +516,15 @@ describe('серия переключений: интерфейс не проп�
     for (let k = 0; k < 12 && ring() !== 'tgt:camera:front'; k++) { ccu(s, 1); await sleep(20); }
     assert.equal(ring(), 'tgt:camera:front', 'контроллер дошёл до большого окна');
     ccu(s, 0, true);
-    await settled(s, 'развёрнута контроллером', 4);
+    await settled(s, 'развёрнута контроллером', 3);
     assertCameraVideos(s, 'развёрнута контроллером', true, 'front');
     ccu(s, 0, true);
-    await settled(s, 'свёрнута контроллером', 4);
+    await settled(s, 'свёрнута контроллером', 3);
     assertCameraVideos(s, 'свёрнута контроллером', false, 'front');
   });
 
   it('всплывающее окно HMI (фокус) на каждой вкладке и возврат', async () => {
-    for (const i of [0, 3, 4, 1]) {
+    for (const i of [0, 2, 3, 1]) {
       await tapTab(s, i);
       await settled(s, `вкладка ${i}`, i);
       s.ui._setFocus('MAIN', false);
@@ -536,42 +536,42 @@ describe('серия переключений: интерфейс не проп�
   });
 
   it('уход с экрана (Домой) и возврат; камеры не держат видео в фоне', async () => {
-    await tapTab(s, 4);
-    await settled(s, 'камеры', 4);
+    await tapTab(s, 3);
+    await settled(s, 'камеры', 3);
     s.ui._setVisible('MAIN', false);
     await sleep(500);
     assert.equal(s.d.gpu!.visible, false);
     s.ui._setVisible('MAIN', true);
-    await settled(s, 'возврат на камеры', 4);
+    await settled(s, 'возврат на камеры', 3);
     assertCameraVideos(s, 'возврат на камеры', false, 'front');
   });
 
   it('лист поддержки: вход и выход на «Системах» и «Камерах», затем любая вкладка', async () => {
-    for (const page of [3, 4]) {
+    for (const page of [2, 3]) {
       await tapTab(s, page);
       await settled(s, `вкладка ${page}`, page);
       for (let k = 0; k < 5; k++) await tapTab(s, page);
       assert.ok(s.d.sheet, 'лист открыт');
       await sleep(300);
       assert.equal(s.d.gpu!.visible, true, 'лист на полноэкранной поверхности');
-      await tapTab(s, page === 3 ? 0 : 2);
+      await tapTab(s, page === 2 ? 0 : 1);
       assert.equal(s.d.sheet, null, 'вкладка закрыла лист');
-      await settled(s, `после листа на ${page}`, page === 3 ? 0 : 2);
+      await settled(s, `после листа на ${page}`, page === 2 ? 0 : 1);
     }
     // лист открыт, всплывающее окно HMI: лист закрывается, страница возвращается
-    await tapTab(s, 3);
-    for (let k = 0; k < 5; k++) await tapTab(s, 3);
+    await tapTab(s, 2);
+    for (let k = 0; k < 5; k++) await tapTab(s, 2);
     assert.ok(s.d.sheet);
     s.ui._setFocus('MAIN', false);
     await sleep(300);
     s.ui._setFocus('MAIN', true);
-    await settled(s, 'лист + всплывающее окно', 3);
+    await settled(s, 'лист + всплывающее окно', 2);
     if (s.d.sheet) s.d.closeSheet();
-    await settled(s, 'лист закрыт', 3);
+    await settled(s, 'лист закрыт', 2);
   });
 
   it('рендерер: STATE(false) кратко, затем снова в фокусе — интерфейс не уменьшается', async () => {
-    for (const i of [0, 4]) {
+    for (const i of [0, 3]) {
       await tapTab(s, i);
       await settled(s, `вкладка ${i}`, i);
       rendererState(s, false, false);
@@ -582,26 +582,26 @@ describe('серия переключений: интерфейс не проп�
   });
 
   it('рендерер перезапущен на каждой вкладке, в развёрнутой камере и с листом', async () => {
-    for (const i of [0, 1, 2, 3, 4]) {
+    for (const i of [0, 1, 2, 3]) {
       await tapTab(s, i);
       await settled(s, `вкладка ${i}`, i);
       const conns = s.srv.conns.length;
       s.srv.drop();
       await s.srv.until(() => s.srv.conns.length > conns && !!s.d.gpu!.ready, 'переподключение', 6000);
       await settled(s, `переподключение на ${i}`, i);
-      if (i === 4) assertCameraVideos(s, 'камеры после переподключения', false, 'front');
+      if (i === 3) assertCameraVideos(s, 'камеры после переподключения', false, 'front');
     }
     const main = s.d.pageTargets!.find((q) => q.key === 'camera:front')!;
     await tap(s, main.x + main.w / 2, main.y + main.h / 2);
-    await settled(s, 'развёрнута', 4);
+    await settled(s, 'развёрнута', 3);
     const conns = s.srv.conns.length;
     s.srv.drop();
     await s.srv.until(() => s.srv.conns.length > conns && !!s.d.gpu!.ready, 'переподключение', 6000);
-    await settled(s, 'переподключение в развёрнутой камере', 4);
+    await settled(s, 'переподключение в развёрнутой камере', 3);
     assertCameraVideos(s, 'развёрнутая после переподключения', true, 'front');
     // лист поддержки открыт во время переподключения
-    await tapTab(s, 3);
-    for (let k = 0; k < 5; k++) await tapTab(s, 3);
+    await tapTab(s, 2);
+    for (let k = 0; k < 5; k++) await tapTab(s, 2);
     assert.ok(s.d.sheet);
     const c2 = s.srv.conns.length;
     s.srv.drop();

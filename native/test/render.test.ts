@@ -104,34 +104,34 @@ describe('отрисовка: строгая поверхность (тольк�
   it('касание вкладки сразу рисует открытую страницу без ожидания следующего тика', () => {
     const { ctx, app } = launch();
     const before = ctx.shown.length;
-    ctx.tab!(3);
-    assert.equal(app.page(), 3);
+    ctx.tab!(2);
+    assert.equal(app.page(), 2);
     assert.ok(ctx.shown.length > before);
     const cv = ctx.shown[ctx.shown.length - 1].cv as ReturnType<typeof strictSurface>;
-    assert.ok(cv.texts.some((x) => x.s === T.systems.powertrain.toUpperCase()));
+    assert.ok(cv.texts.some((x) => x.s.toUpperCase() === T.native.systems.drive.toUpperCase()));
     app.dispose();
   });
 
-  it('демо разработчика: 5 экранов × 5 сценариев рисуются, вкладки и бейдж ДЕМО', async () => {
+  it('демо разработчика: 4 экрана × 5 сценариев рисуются, вкладки и бейдж ДЕМО', async () => {
     for (const sc of SCENARIO_IDS) {
       const { ctx, kit, app } = launch({}, { dev: demo(sc) });
       const k = kit as ReturnType<typeof fakeKit>;
       const cvs = await drawAll(ctx, app);
       cvs.forEach((cv, p) => {
-        assert.ok(cv.counts.fillRect >= (p === 4 ? 3 : 6), `${sc}/${p}: страница пуста`);
+        assert.ok(cv.counts.fillRect >= (p === 3 ? 3 : 6), `${sc}/${p}: страница пуста`);
         checkTexts(cv, `${sc}/${p}`);
       });
       const fr = k.frames[k.frames.length - 1] as { tabs: string[]; badges: { text: string }[] };
       assert.deepEqual(fr.tabs, [...TAB_LABELS]);
       assert.equal(fr.badges[0].text, 'ДЕМО');
       // Камеры: левая — передняя (крупно) — правая; в partialLoss левая — смоделированная потеря (кадр не рисуется).
-      const cam = cvs[4];
+      const cam = cvs[3];
       assert.ok(cam.images.includes(IMAGE_ID.cameraFront), `${sc}: передняя крупно`);
       assert.ok(cam.images.includes(IMAGE_ID.thumbRight));
       if (sc === 'partialLoss') assert.ok(!cam.images.includes(IMAGE_ID.thumbLeft) && !cam.images.includes(IMAGE_ID.cameraLeft));
       else assert.ok(cam.images.includes(IMAGE_ID.thumbLeft));
       assert.equal(cam.texts.filter((x) => x.s === T.native.cameras.demo).length, 3, 'каждый демо-кадр помечен');
-      // Рельеф: рендер привода и оба прибора.
+      // Бездорожье: рендер привода и оба прибора.
       for (const id of [IMAGE_ID.xray, IMAGE_ID.dialPitch, IMAGE_ID.dialRoll]) assert.ok(cvs[0].images.includes(id), `${sc}: image ${id}`);
       app.dispose();
     }
@@ -188,11 +188,13 @@ describe('отрисовка: строгая поверхность (тольк�
     assert.equal((kit as ReturnType<typeof fakeKit>).buttons.length, 0);
   });
 
-  it('own = true, обычный запуск: на страницах нет кнопок (нижней полосы «Рельефа» с «Сбросом» больше нет); диагностики нет', async () => {
+  it('own = true, обычный запуск: единственная кнопка — «Калибровать» на «Системах» (без калибровки «Сбросить» нет); диагностики нет', async () => {
     const { ctx, app, kit } = launch({}, { own: true });
     const k = kit as ReturnType<typeof fakeKit>;
     await drawAll(ctx, app);
-    assert.deepEqual(Object.keys(k.presses).sort(), []);
+    assert.deepEqual(Object.keys(k.presses).sort(), ['calibrate']);
+    k.presses.calibrate();
+    assert.equal(app.model.getState().estimate?.message?.ok, false, 'без данных автомобиля калибровка не выполняется и сообщает почему');
     assert.equal(app.openDiagnostics(), false);
     assert.equal(ctx.sheets.length, 0);
   });
@@ -201,7 +203,7 @@ describe('отрисовка: строгая поверхность (тольк�
     const { ctx, app, kit } = launch({}, { own: true, dev: { ...PRODUCTION, diagnostics: true } });
     const k = kit as ReturnType<typeof fakeKit>;
     await flush();
-    ctx.tab!(3);
+    ctx.tab!(2);
     await ctx.loopFn!();
     assert.ok(k.buttons.includes(DIAG.open));
     k.presses['dev-diagnostics']();
@@ -266,13 +268,13 @@ describe('отрисовка: настоящий Recorder и программн�
         canvas: () => Object.assign(new up.record.Recorder(1600, 520), { own: true }) as Surface,
         dev: demo(sc),
       });
-      for (const page of [0, 1, 2, 3, 4]) {
+      for (const page of [0, 1, 2, 3]) {
         for (const paused of [false, true]) {
           app.setPage(page);
           app.model.setPaused(paused);
           await ctx.loopFn!();
           const rec = ctx.shown[ctx.shown.length - 1].cv as unknown as { targets: { y: number; key: string }[] };
-          assert.deepEqual(rec.targets.map((t) => t.key), page === 4 ? ['camera:front', 'camera:left', 'camera:right'] : [], `${sc}/${page}`);
+          assert.deepEqual(rec.targets.map((t) => t.key), page === 3 ? ['camera:front', 'camera:left', 'camera:right'] : [], `${sc}/${page}`);
         }
       }
       app.dispose();
@@ -292,8 +294,8 @@ describe('страницы без руля, без нижней полосы «�
     }
     app.dispose();
     assert.ok(texts.length > 50, `тексты страниц собраны (${texts.length})`);
-    assert.ok(texts.indexOf(T.terrain.altitude) >= 0 && texts.indexOf(T.terrain.speed) >= 0, 'проверка не пустая');
-    for (const gone of [T.terrain.steering, T.terrain.steeringHint, T.terrain.sessionTitle, T.suspension.levelScale, T.suspension.unitNote, T.systems.dynamics, T.systems.longG, T.systems.latG, T.systems.yaw])
+    assert.ok(texts.indexOf(T.attitude.pitch) >= 0 && texts.indexOf(T.traction.wheelSpeed) >= 0, 'проверка не пустая');
+    for (const gone of [T.terrain.altitude, T.terrain.steering, T.terrain.steeringHint, T.terrain.sessionTitle, T.suspension.levelScale, T.suspension.unitNote, T.systems.dynamics, T.systems.longG, T.systems.latG, T.systems.yaw])
       assert.ok(texts.indexOf(gone) < 0, `«${gone}» не рисуется`);
   });
 });

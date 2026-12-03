@@ -38,7 +38,7 @@ import {
   FUNCTION_STATUS_QUALIFIERS_KNOWN,
   GHAS_STATES,
   LMV_MOMENT,
-  LMV_QUALIFIER_VALID,
+
   VDP_HEIGHTS,
   VDP_LEVEL,
   VDP_OFFSET_STATE,
@@ -81,7 +81,11 @@ export type ExtraId =
   | 'wheelDelta.FL'
   | 'wheelDelta.FR'
   | 'wheelDelta.RL'
-  | 'wheelDelta.RR';
+  | 'wheelDelta.RR'
+  | 'imu.accX'
+  | 'imu.accY'
+  | 'imu.accZ'
+  | 'lmv.frontNm';
 export const EXTRA_IDS: readonly ExtraId[] = [
   'brakePressure.circuit1',
   'brakePressure.circuit2',
@@ -109,6 +113,10 @@ export const EXTRA_IDS: readonly ExtraId[] = [
   'wheelDelta.FR',
   'wheelDelta.RL',
   'wheelDelta.RR',
+  'imu.accX',
+  'imu.accY',
+  'imu.accZ',
+  'lmv.frontNm',
 ];
 
 export type Target = { readonly kind: 'signal'; readonly id: SignalId } | { readonly kind: 'extra'; readonly id: ExtraId };
@@ -176,12 +184,13 @@ function ghas(schema: RecordSchema, periodMs: number, value: string, id: ExtraId
 
 /** Записи IB_G05: скорости колёс (та же схема DBE4), давления ГТЦ/системы, состояния функций. */
 // состояния функций: квалификаторы не описаны — только кандидаты (records.ts FUNCTION_STATUS_QUALIFIERS_KNOWN)
-const fn = (schema: RecordSchema, id: ExtraId): RecordSpec => ({ schema, periodMs: 1000, staleMs: 5000, outputs: [{ value: 'status', target: extra(id) }], diagnosticOnly: !FUNCTION_STATUS_QUALIFIERS_KNOWN });
+// 0.2.0: известный код состояния показывается как ОЦЕНКА (statusCandidate), квалификаторы — сырыми в диагностике.
+const fn = (schema: RecordSchema, id: ExtraId): RecordSpec => ({ schema, periodMs: 1000, staleMs: 5000, outputs: [{ value: FUNCTION_STATUS_QUALIFIERS_KNOWN ? 'status' : 'statusCandidate', target: extra(id) }] });
 // Периоды — по бюджету последовательной шины (≈ 3 запроса/с при ответе 80 мс; uds.test «расписание»): показываемые
 // величины 1 раз в 1…5 с, срок свежести — 3 периода.
 const wheelSpeeds = (): RecordSpec => ({
   schema: DSC_WHEEL_SPEED,
-  periodMs: 1000,
+  periodMs: 200,
   staleMs: 3000,
   outputs: [
     ...WHEEL_KEYS.map((w) => ({ value: `speed.${w}`, target: sig(`wheelSpeed.${w}` as SignalId) })),
@@ -192,7 +201,7 @@ const IB_RECORDS: readonly RecordSpec[] = [
   wheelSpeeds(),
   {
     schema: IB_PRESSURE,
-    periodMs: 1000,
+    periodMs: 250,
     staleMs: 3000,
     outputs: [
       { value: 'tmcBar', target: extra('brakePressure.tmc') },
@@ -211,7 +220,8 @@ export const UNVERIFIED_PERIOD_MS = 30000;
 export const ECUS: readonly EcuSpec[] = [
   {
     key: 'DME', addr: 0x12, name: 'DME OBD 01/11', standardThrottle: true,
-    identities: {}, records: [{ schema: OBD_THROTTLE, periodMs: 200, staleMs: 3000, outputs: [{ value: 'percent', target: sig('engine.throttlePercent') }] }],
+    identities: {}, // 0.2.0: дросселя на экранах нет — только диагностика (шина отдана наклону, колёсам и тормозам)
+    records: [{ schema: OBD_THROTTLE, periodMs: 200, staleMs: 3000, outputs: [{ value: 'percent', target: sig('engine.throttlePercent') }], diagnosticOnly: true }],
   },
   {
     key: 'EGS',
@@ -231,9 +241,13 @@ export const ECUS: readonly EcuSpec[] = [
     addr: 0x19,
     name: 'Раздатка xDrive (LMV)',
     // LMV_G11 (0F2180, sgbd_index; схема DB32 по EdiabasX rev 3.002 = m550). Квалификатор ISTMOMENT без таблицы:
-    // момент к передней оси остаётся кандидатом (диагностика), на экран не идёт (LMV_QUALIFIER_VALID пуст).
+    // момент к передней оси как измерение не показывается (LMV_QUALIFIER_VALID пуст); кандидат — только вход оценки ниже.
     identities: { '0F2180': 'LMV_G11 — sgbd_index @4be3e52, DB32 по EdiabasX rev 3.002' },
-    records: [{ schema: LMV_MOMENT, periodMs: 500, staleMs: 3000, outputs: [{ value: 'frontTorqueNm', target: sig('xdrive.frontTorqueNm') }], diagnosticOnly: LMV_QUALIFIER_VALID.length === 0 }],
+    // 0.2.0: кандидат (без проверки квалификатора) — вход ОЦЕНКИ доли передней оси (vehicle/estimate.ts), не измерение.
+    records: [{ schema: LMV_MOMENT, periodMs: 500, staleMs: 3000, outputs: [
+      { value: 'frontTorqueNm', target: sig('xdrive.frontTorqueNm') },
+      { value: 'frontTorqueCandidateNm', target: extra('lmv.frontNm') },
+    ] }],
   },
   {
     key: 'DSC',
@@ -276,7 +290,7 @@ export const ECUS: readonly EcuSpec[] = [
       { schema: VDP_OFFSET_STATE, periodMs: 30000, staleMs: 120000, outputs: [] },
       {
         schema: VDP_HEIGHTS,
-        periodMs: 1000,
+        periodMs: 500,
         staleMs: 3000,
         outputs: WHEEL_KEYS.map((w) => ({ value: `heightMm.${w}`, target: extra(`rideHeightSensor.${w}` as ExtraId) })),
         gate: (value, others) => {
@@ -307,9 +321,9 @@ export const ECUS: readonly EcuSpec[] = [
     variants: { '0F2550': [
       { schema: GHAS_STATE, periodMs: 5000, staleMs: 10000, outputs: [{ value: 'state', target: extra('rearLock.state') }] },
       ghas(GSD_LOCK_TORQUE, 3000, 'torqueNm', 'rearLock.torqueNm'),
-      ghas(GSD_TARGET, 3000, 'targetNm', 'rearLock.targetNm'),
-      ghas(GSD_POSITION, 5000, 'positionInc', 'rearLock.positionInc'),
-      ghas(GSD_DELTA_N, 5000, 'deltaRpm', 'rearLock.deltaRpm'),
+      ghas(GSD_TARGET, 3000, 'targetNm', 'rearLock.targetNm', false),
+      ghas(GSD_POSITION, 5000, 'positionInc', 'rearLock.positionInc', false),
+      ghas(GSD_DELTA_N, 5000, 'deltaRpm', 'rearLock.deltaRpm', false),
       ghas(GHAS_OIL, 5000, 'oilC', 'rearLock.oilC'),
     ] },
     records: [
@@ -329,17 +343,18 @@ export const ECUS: readonly EcuSpec[] = [
     identities: { '0F2680': 'BDC_G05 — sgbd_index @4be3e52, E468/D54D по EdiabasX BDC_G05' },
     records: [
       { schema: BDC_FES, periodMs: 3000, staleMs: 10000, outputs: [{ value: 'mode', target: extra('driveMode') }] },
-      { schema: BDC_LWR_PITCH, periodMs: 2000, staleMs: 6000, outputs: [{ value: 'pitchDeg', target: extra('pitchVsAxlesDeg') }] },
+      { schema: BDC_LWR_PITCH, periodMs: 2000, staleMs: 6000, outputs: [{ value: 'pitchDeg', target: extra('pitchVsAxlesDeg') }], diagnosticOnly: true },
     ],
   },
   {
     key: 'ACSM',
     addr: 0x01,
     name: 'Датчик ускорений (ACSM)',
-    // Схема ускорений/скоростей ACSM5 согласована с 30-байтовым ответом G07. Углы кузова не выводятся.
-    identities: { '0F2040': 'ACSM5 — EdiabasX rev 4.000, 30 байт G07; оси только в диагностике' },
+    // Схема ускорений/скоростей ACSM5 согласована с 30-байтовым ответом G07. 0.2.0: ускорения X/Y/Z — вход ОЦЕНКИ
+    // наклона (vehicle/estimate.ts: вектор тяжести с поправкой на разгон и поворот, нуль — калибровкой на ровном месте).
+    identities: { '0F2040': 'ACSM5 — EdiabasX rev 4.000, 30 байт G07' },
     records: [{ schema: ACSM_IMU_RAW, periodMs: 30000, staleMs: 120000, outputs: [], diagnosticOnly: true }],
-    variants: { '0F2040': [{ schema: ACSM5_IMU, periodMs: 30000, staleMs: 120000, outputs: [], diagnosticOnly: true }] },
+    variants: { '0F2040': [{ schema: ACSM5_IMU, periodMs: 250, staleMs: 1500, outputs: (['accX', 'accY', 'accZ'] as const).map((k) => ({ value: k, target: extra(`imu.${k}` as ExtraId) })) }] },
   },
 ];
 

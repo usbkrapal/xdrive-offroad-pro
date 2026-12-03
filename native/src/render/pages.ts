@@ -1,32 +1,31 @@
-// Пять экранов утверждённого интерфейса на логическом холсте 1600 × 520.
-// Все обязательные показатели остаются на своих экранах; недоступное — «—» и статус, не 0.
+// Четыре экрана 0.2.0 на логическом холсте 1600 × 520: «Бездорожье» (главный), «Колёса», «Системы», «Камеры».
+// Недоступное — «—» и статус, не 0. Оценки (vehicle/estimate.ts) помечены «оценка»: они выведены из прочитанного, а не
+// прочитаны готовыми. Инженерные величины (педаль, дроссель, давления тормоза, обороты, пики) — только в диагностике.
 
-import { cornerHeights, heightDeltas, maxSlipNow } from '../../../src/domain/derived';
-import { altitudeChangeFromStart, type Extremum } from '../../../src/domain/session';
 import { usableNumber, usableValue } from '../../../src/domain/signal';
-import { SUSPENSION_LEVELS, WHEELS, type Signal, type SignalMap, type Wheel } from '../../../src/domain/types';
+import { WHEELS, type Signal, type SignalId, type Wheel } from '../../../src/domain/types';
 import { gearText } from '../../../src/components/displayHelpers';
+import { SLIP_VISIBLE_PCT } from '../../../src/components/motion';
 import { cameraAvailability, type CameraId } from '../../../src/screens/cameraPresentation';
+import type { Extremum } from '../../../src/domain/session';
 import type { ImageRegistry, CameraKey } from '../assets/registry';
 import { DIAL_K } from '../assets/spec';
 import { formatNumber, NONE, presentSource, shownNumber, shownSignal, type Shown } from '../format';
-import { asDomain, type NativeState } from '../model/model';
+import type { NativeState } from '../model/model';
 import type { ExtraSignal } from '../vehicle/adapter';
-import { sensorHeightDeltas, usableExtra, wheelDeltaMagnitude } from '../vehicle/derived';
-import { EHC_LEVELS, FES_MODES, GHAS_STATES } from '../vehicle/uds/records';
+import { FES_MODES } from '../vehicle/uds/records';
 import type { Layer, Surface } from '../platform/kitTypes';
 import { T } from '../strings';
 import { BEZEL, drawDialLive, drawDialStatic, FACE, vehicleRotation, type DialKind, type DialTexture } from './dial';
 import { drawDrivetrain, IMG_H, IMG_W, type Phases } from './drivetrain';
-import { DIAL_R, GAP, M, TERRAIN, TOPDOWN_H_SUSPENSION, TOPDOWN_H_SYSTEMS, W, XRAY_H_TERRAIN, XRAY_H_TRACTION, Y0, Y1 } from './layout';
+import { DIAL_R, GAP, M, TERRAIN, W, XRAY_H_TERRAIN, XRAY_H_WHEELS, Y0, Y1 } from './layout';
 import { C, withA } from './palette';
 import { DIAG } from './diagnostics';
-import { bar, caps, chip, hline, panel, readout, statusTag, text, width, wrapText } from './ui';
+import { bar, chip, panel, readout, text, width, wrapText } from './ui';
 
 /**
  * Низ содержимого страницы: Y1 плюс место под страницей, которое даёт kit в полноэкранной раскладке (cv.extra). Чтение
- * cv.extra отмечает кадр как «доходящий донизу»: display.js тогда ставит ВСЕ вкладки одинаково (oyTop) — без сдвига
- * PLACE при переходе между «Камерами» и остальными (в 0.1.7 extra читали только «Камеры»).
+ * cv.extra отмечает кадр как «доходящий донизу»: display.js тогда ставит ВСЕ вкладки одинаково (oyTop).
  */
 export const pageBottom = (cv: Surface): number => Y1 + (cv.extra ?? 0);
 
@@ -45,8 +44,11 @@ export interface PageEnv {
   readonly toggleCamera?: () => unknown;
   /** Кнопка на странице (только когда kit сам ведёт экран); иначе null. */
   readonly button: ((x: number, y: number, w: number, h: number, label: string, run: () => unknown, key: string, primary?: boolean) => number) | null;
-  /** Новая сессия (кнопка «Сброс» в панели сессии «Рельефа»). */
+  /** Новая сессия (сброс пиков). */
   readonly newSession: () => void;
+  /** Калибровка оценок и её сброс (вкладка «Системы»); null — недоступно. */
+  readonly calibrate?: (() => unknown) | null;
+  readonly resetCalibration?: (() => unknown) | null;
   /** Лист диагностики чтения — только доступ разработчика (XOP_DEV=diag); иначе null и кнопки нет. */
   readonly openDiagnostics: (() => unknown) | null;
   /**
@@ -57,8 +59,8 @@ export interface PageEnv {
 }
 
 const t = T;
+const n = T.native;
 const deg = t.units.deg;
-const HEIGHT_RANGE_MM = 120;
 
 /** Величина вне домена (state.snapshot.extra) → показ: только свежая допустимая — числом. */
 const shownExtra = (e: ExtraSignal, d: number, signed = false): Shown =>
@@ -66,25 +68,31 @@ const shownExtra = (e: ExtraSignal, d: number, signed = false): Shown =>
 /** Код состояния (UDS) → подпись по таблице; код вне таблицы — «—» как недопустимое. */
 const shownCode = (e: ExtraSignal, table: Readonly<Record<number, string>>): Shown =>
   e.quality === 'valid' && e.value !== null && table[e.value] !== undefined ? { text: table[e.value], quality: 'valid', ok: true } : { text: '—', quality: e.quality === 'valid' ? 'invalid' : e.quality, ok: false };
+const extremum = (e: Extremum | null, d: number): Shown => (e === null ? NONE : { text: formatNumber(e.value, d), quality: 'valid', ok: true });
 
-/** Только документированные три уровня EHC; шесть сценарных уровней остаются в демо. */
+/** Значение — оценка (выведено из прочитанного). */
+const isEstimate = (s: Signal<unknown>) => presentSource(s) === 'estimated';
+/** Метка «оценка» у правого края заголовка панели. */
+function estChip(cv: Surface, xRight: number, baseY: number): void {
+  const w = width(cv, n.estimate, 13) + 12;
+  chip(cv, n.estimate, xRight - w, baseY, C.dim, w);
+}
+
+/** Уровень подвески: EHC (измерено) или оценка по средней высоте. */
 export function suspensionReading(state: NativeState): Shown {
-  return state.snapshot.scenarioId !== null
-    ? shownSignal(state.snapshot.signals['suspension.level'], (v) => t.suspensionLevel[v])
-    : shownCode(state.snapshot.extra.ehcLevel, EHC_LEVELS);
-}
-function suspensionChoices(state: NativeState): { label: string; on: boolean }[] {
-  if (state.snapshot.scenarioId !== null) {
-    const current = usableValue(state.snapshot.signals['suspension.level']);
-    return SUSPENSION_LEVELS.map((l) => ({ label: t.suspensionLevel[l], on: l === current }));
-  }
-  const current = usableExtra(state.snapshot.extra.ehcLevel);
-  return [16, 8, 2].map((n) => ({ label: EHC_LEVELS[n], on: n === current }));
+  return shownSignal(state.snapshot.signals['suspension.level'], (v) => n.levels[v] ?? t.suspensionLevel[v]);
 }
 
-const extremum = (e: Extremum | null, d: number, signed = false): Shown => (e === null ? NONE : { text: formatNumber(e.value, d, signed), quality: 'valid', ok: true });
+/** DSC одной подписью: ВКЛ / DTC / ВЫКЛ. */
+export function dscReading(state: NativeState): Shown {
+  const s = state.snapshot.signals;
+  const dsc = usableValue(s['dsc.status']);
+  const dtc = usableValue(s['dtc.status']);
+  if (dsc === null) return shownSignal(s['dsc.status'], () => '');
+  return { text: dsc === false ? n.dscState.off : dtc ? n.dscState.dtc : n.dscState.on, quality: 'valid', ok: true };
+}
 
-/* ============================== Рельеф ============================== */
+/* ============================== Бездорожье ============================== */
 
 function dialPanel(env: PageEnv, kind: DialKind, x: number, y: number, w: number, h: number): void {
   const { cv, state } = env;
@@ -106,28 +114,78 @@ function dialPanel(env: PageEnv, kind: DialKind, x: number, y: number, w: number
   drawDialLive(cv, kind, cx, cy, value);
   const rx = x + 220;
   const rw = x + w - 14 - rx;
-  readout(cv, rx, y + 24, {
-    maxW: rw,
-    label: kind === 'pitch' ? t.attitude.pitch : t.attitude.roll,
-    shown: shownNumber(sig, 1, true),
-    unit: deg,
-    size: 'lg',
-    hint: kind === 'pitch' && state.mode === 'vehicle' && state.snapshot.extra.pitchVsAxlesDeg.quality !== 'unavailable' ? undefined : kind === 'pitch' ? t.attitude.pitchHint : t.attitude.rollHint,
-    statusBelow: true,
-  });
-  // Автомобиль: тангаж кузова ОТНОСИТЕЛЬНО ОСЕЙ (корректор фар, датчики высоты) — другая величина, отдельной строкой
-  if (kind === 'pitch' && state.mode === 'vehicle') {
-    const e = state.snapshot.extra.pitchVsAxlesDeg;
-    if (e.quality !== 'unavailable')
-      readout(cv, rx, y + h - 66, { label: t.native.extra.pitchVsAxles, shown: shownExtra(e, 1, true), unit: deg, size: 'sm', maxW: rw });
+  const sign = kind === 'pitch' ? t.attitude.pitchHint : t.attitude.rollHint;
+  readout(cv, rx, y + 24, { maxW: rw, label: kind === 'pitch' ? t.attitude.pitch : t.attitude.roll, shown: shownNumber(sig, 1, true), unit: deg, size: 'lg', hint: sign, statusBelow: true });
+  if (state.mode === 'vehicle') {
+    const calibrated = !!(state.estimate && state.estimate.calibration && state.estimate.calibration.pitch0 !== null);
+    text(cv, n.estimate, rx, y + h - (calibrated ? 16 : 36), 13, C.dim, { maxW: rw });
+    if (!calibrated) text(cv, n.notCalibrated, rx, y + h - 16, 13, C.warn, { maxW: rw });
   }
 }
 
-function levelNotches(cv: Surface, x: number, y: number, state: NativeState): void {
-  suspensionChoices(state).forEach((l, i) => cv.fillRect(x + i * 30, y, 26, 4, l.on ? C.ice : C.track));
+function suspensionPanel(env: PageEnv, x: number, y: number, w: number, h: number): void {
+  const { cv, state } = env;
+  const s = state.snapshot.signals;
+  panel(cv, x, y, w, h, { title: n.offroad.suspension });
+  if (isEstimate(s['suspension.level']) || WHEELS.some((wh) => isEstimate(s[`suspensionHeight.${wh}`]))) estChip(cv, x + w - 16, y + 29);
+  const inner = w - 32;
+  readout(cv, x + 16, y + 42, { label: n.offroad.level, shown: suspensionReading(state), size: 'md', maxW: inner });
+  const gy = y + 118;
+  const anyHeight = WHEELS.some((wh) => usableNumber(s[`suspensionHeight.${wh}`]) !== null);
+  if (!anyHeight && state.mode === 'vehicle') {
+    wrapText(cv, n.offroad.needCalib, 13, inner, {}, 2).forEach((ln, i) => text(cv, ln, x + 16, gy + i * 20, 13, C.dim, { maxW: inner }));
+    return;
+  }
+  text(cv, n.offroad.fromNormal, x + 16, gy, 12, C.dim, { maxW: inner });
+  const colW = (inner - 24) / 2;
+  WHEELS.forEach((wh, i) => {
+    const cx = x + 16 + (i % 2) * (colW + 24);
+    const cy = gy + 26 + Math.floor(i / 2) * 28;
+    const v = shownNumber(s[`suspensionHeight.${wh}`], 0, true);
+    const lw = text(cv, t.wheels[wh].short, cx, cy, 15, C.ice, { maxW: colW / 3 });
+    text(cv, v.text, cx + lw + 10, cy, 17, v.ok ? C.text : C.dim, { font: v.ok ? 'num' : 'label', maxW: colW - lw - 10, ellipsis: false, attach: true });
+  });
 }
 
-export function terrainPage(env: PageEnv): void {
+function splitPanel(env: PageEnv, x: number, y: number, w: number, h: number): void {
+  const { cv, state } = env;
+  const s = state.snapshot.signals;
+  panel(cv, x, y, w, h, { title: n.offroad.split });
+  if (isEstimate(s['xdrive.frontPercent'])) estChip(cv, x + w - 16, y + 29);
+  const half = (w - 48) / 2;
+  readout(cv, x + 16, y + 40, { label: n.offroad.front, shown: shownNumber(s['xdrive.frontPercent'], 0), unit: t.units.percent, size: 'sm', maxW: half });
+  readout(cv, x + w - 16, y + 40, { label: n.offroad.rear, shown: shownNumber(s['xdrive.rearPercent'], 0), unit: t.units.percent, size: 'sm', align: 'right', maxW: half });
+  const fv = usableNumber(s['xdrive.frontPercent']);
+  const by = y + h - 16;
+  cv.fillRect(x + 16, by, w - 32, 6, C.track);
+  if (fv !== null) {
+    const fw = ((w - 32) * Math.max(0, Math.min(100, fv))) / 100;
+    if (fw > 2) cv.fillRect(x + 16, by, fw - 2, 6, C.ice);
+    if (w - 32 - fw > 1) cv.fillRect(x + 16 + fw + 1, by, w - 32 - fw - 1, 6, C.mBlue);
+  }
+}
+
+function assistsPanel(env: PageEnv, x: number, y: number, w: number, h: number): void {
+  const { cv, state } = env;
+  const s = state.snapshot.signals;
+  panel(cv, x, y, w, h, { title: n.offroad.assists });
+  if (isEstimate(s['dsc.status']) || isEstimate(s['hdc.status'])) estChip(cv, x + w - 16, y + 29);
+  const colW = (w - 32 - 24) / 2;
+  const hdc = shownSignal(s['hdc.status'], (v) => n.hdcState[v]);
+  const hdcActive = usableValue(s['hdc.status']) === 'active';
+  const dscOff = usableValue(s['dsc.status']) === false || usableValue(s['dtc.status']) === true;
+  readout(cv, x + 16, y + 42, { label: n.offroad.dsc, shown: dscReading(state), size: 'sm', maxW: colW, statusBelow: true, valueColor: dscOff ? C.warn : undefined });
+  readout(cv, x + 16 + colW + 24, y + 42, { label: n.offroad.hdc, shown: hdc, size: 'sm', maxW: colW, statusBelow: true, valueColor: hdcActive ? C.cold : undefined });
+  // Режим движения — строкой внизу: подписи FES длинные («PHEV Electric Individual»).
+  const mode = driveModeShown(state);
+  const my = y + h - 14;
+  const lw = text(cv, n.offroad.mode, x + 16, my, 13, C.dim, { maxW: 80 });
+  text(cv, mode.ok ? mode.text : `— ${t.quality[mode.quality]}`, x + 16 + lw + 12, my, 15, mode.ok ? C.text : C.dim, { maxW: w - 32 - lw - 12, attach: true });
+}
+
+const driveModeShown = (state: NativeState): Shown => (state.mode === 'vehicle' ? shownCode(state.snapshot.extra.driveMode, FES_MODES) : { text: 'Offroad', quality: 'valid', ok: true });
+
+export function offroadPage(env: PageEnv): void {
   const { cv, state } = env;
   const s = state.snapshot.signals;
   const L = TERRAIN;
@@ -139,27 +197,17 @@ export function terrainPage(env: PageEnv): void {
   env.images.image('xray'); // загрузка растра до cv.image(IMAGE_ID.xray) в drawDrivetrain
   drawDrivetrain(cv, s, env.phases, { x: L.stage.x, y: L.stage.y, w: L.stage.w, h: XRAY_H_TERRAIN, full: true });
 
-  // Правая колонка: высота и уровень подвески (руля и нижней полосы нет — по просьбе владельца).
   const sx = L.side.x;
-  const ph = (B - Y0 - GAP) / 2;
-  const altChange = altitudeChangeFromStart(state.session, asDomain(state.snapshot));
-  panel(cv, sx, Y0, L.side.w, ph);
-  readout(cv, sx + 16, Y0 + 14, {
-    maxW: L.side.w - 32,
-    label: t.terrain.altitude,
-    shown: shownNumber(s.altitudeM, 0),
-    unit: t.units.m,
-    size: 'lg',
-    hint: altChange !== null ? `${formatNumber(altChange, 1, true)} ${t.units.m} ${t.terrain.altitudeChange}` : undefined,
-    hintColor: C.ice,
-  });
-  const y2 = Y0 + ph + GAP;
-  panel(cv, sx, y2, L.side.w, ph);
-  readout(cv, sx + 16, y2 + 14, { label: t.terrain.suspensionLevel, shown: suspensionReading(state), size: 'md', maxW: L.side.w - 32 });
-  levelNotches(cv, sx + 16, y2 + ph - 18, state);
+  const sw = L.side.w;
+  const h1 = 184;
+  const h2 = 108;
+  suspensionPanel(env, sx, Y0, sw, h1);
+  splitPanel(env, sx, Y0 + h1 + GAP, sw, h2);
+  const y3 = Y0 + h1 + h2 + 2 * GAP;
+  assistsPanel(env, sx, y3, sw, B - y3);
 }
 
-/* ============================== Сцепление ============================== */
+/* ============================== Колёса ============================== */
 
 function wheelHead(cv: Surface, w: Wheel, x: number, y: number, maxW: number): void {
   const sw = text(cv, t.wheels[w].short, x, y, 24, C.text, { font: 'bold', maxW: maxW / 3 });
@@ -169,300 +217,126 @@ function wheelHead(cv: Surface, w: Wheel, x: number, y: number, maxW: number): v
 function wheelCard(env: PageEnv, w: Wheel, x: number, y: number, cw: number, ch: number): void {
   const { cv } = env;
   const s = env.state.snapshot.signals;
-  const brake = shownSignal(s[`brakeIntervention.${w}`], (v) => (v ? t.brake.active : t.brake.inactive));
-  const braking = usableValue(s[`brakeIntervention.${w}`]) === true;
-  panel(cv, x, y, cw, ch, braking ? { topLine: C.warn } : {});
+  const brakeSig = s[`brakeIntervention.${w}`];
+  const braking = usableValue(brakeSig) === true;
+  const slip = usableNumber(s[`wheelSlip.${w}`]);
+  const slipping = slip !== null && slip >= SLIP_VISIBLE_PCT;
+  panel(cv, x, y, cw, ch, braking ? { topLine: C.red } : slipping ? { topLine: C.warn } : {});
   const inner = cw - 32;
   wheelHead(cv, w, x + 16, y + 32, inner);
   const colW = (inner - 16) / 2;
   readout(cv, x + 16, y + 46, { label: t.traction.wheelSpeed, shown: shownNumber(s[`wheelSpeed.${w}`], 1), unit: t.units.km_h, size: 'md', statusBelow: true, maxW: colW });
-  // Автомобиль: отклонение колеса от опорной скорости DSC (оценка; физического проскальзывания источник не даёт)
-  const veh = env.state.mode === 'vehicle';
-  const delta = env.state.snapshot.extra[`wheelDelta.${w}`];
-  const slip = veh ? wheelDeltaMagnitude(env.state.snapshot, w) : usableNumber(s[`wheelSlip.${w}`]);
   const rx = x + 16 + colW + 16;
-  readout(cv, rx, y + 46, {
-    label: veh ? t.native.extra.wheelDelta : t.traction.slip,
-    statusBelow: true,
-    shown: veh ? shownExtra(delta, 0, true) : shownNumber(s[`wheelSlip.${w}`], 0),
-    unit: t.units.percent,
-    size: 'md',
-    maxW: colW,
-  });
-  bar(cv, rx, y + 150, colW, slip, 0, 100, (slip ?? 0) >= 30 ? C.warn : C.ice);
-  hline(cv, x + 16, y + ch - 58, inner);
-  text(cv, t.traction.brakeIntervention, x + 16, y + ch - 36, 13, C.dim, { maxW: inner });
-  const by = y + ch - 9;
-  if (brake.ok) {
-    if (braking) cv.circle(x + 21, by - 6, 5, C.warn);
+  const est = isEstimate(s[`wheelSlip.${w}`]);
+  readout(cv, rx, y + 46, { label: est ? `${n.wheels.slip} · ${n.estimate}` : n.wheels.slip, statusBelow: true, shown: shownNumber(s[`wheelSlip.${w}`], 0), unit: t.units.percent, size: 'md', maxW: colW, valueColor: slipping ? C.warn : undefined });
+  bar(cv, rx, y + 140, colW, slip, 0, 100, slipping ? C.warn : C.ice);
+  const by = y + ch - 14;
+  const label = isEstimate(brakeSig) ? `${n.wheels.brake} · ${n.estimate}` : n.wheels.brake;
+  text(cv, label, x + 16, by - 26, 13, C.dim, { maxW: inner });
+  const b = shownSignal(brakeSig, (v) => (v ? n.wheels.brakeOn : n.wheels.brakeOff));
+  if (b.ok) {
+    if (braking) cv.circle(x + 21, by - 6, 5, C.red);
     else cv.arc(x + 21, by - 6, 3.5, 5, 0, 360, C.dim);
-    text(cv, brake.text, x + 32, by, 14, braking ? C.warn : C.text, { maxW: inner - 16 });
+    text(cv, b.text, x + 32, by, 14, braking ? C.red : C.text, { maxW: inner - 16 });
   } else {
-    const dw = text(cv, '—', x + 16, by, 14, C.dim);
-    statusTag(cv, brake.quality, x + 16 + dw + 10, by - 2, 13, inner - dw - 10);
+    text(cv, '—', x + 16, by, 14, C.dim, { maxW: inner });
   }
 }
 
-export function tractionPage(env: PageEnv): void {
+export function wheelsPage(env: PageEnv): void {
   const { cv, state } = env;
   const s = state.snapshot.signals;
   const B = pageBottom(cv);
   const h = B - Y0;
-  // Распределение момента.
-  const x1 = M;
-  const w1 = 340;
-  const half1 = (w1 - 48) / 2;
-  panel(cv, x1, Y0, w1, h, { title: t.traction.split });
-  readout(cv, x1 + 16, Y0 + 48, { label: t.traction.front, shown: shownNumber(s['xdrive.frontPercent'], 0), unit: t.units.percent, size: 'xl', statusBelow: true, maxW: half1 });
-  readout(cv, x1 + w1 - 16, Y0 + 48, { label: t.traction.rear, shown: shownNumber(s['xdrive.rearPercent'], 0), unit: t.units.percent, size: 'xl', align: 'right', statusBelow: true, maxW: half1 });
-  const fv = usableNumber(s['xdrive.frontPercent']);
-  const barY = Y0 + 192;
-  cv.fillRect(x1 + 16, barY, w1 - 32, 8, C.track);
-  if (fv !== null) {
-    const fw = ((w1 - 32) * Math.max(0, Math.min(100, fv))) / 100;
-    cv.fillRect(x1 + 16, barY, fw - 2, 8, C.ice);
-    cv.fillRect(x1 + 16 + fw + 1, barY, w1 - 32 - fw - 1, 8, C.mBlue);
-  }
-  readout(cv, x1 + 16, Y0 + 216, { label: t.traction.frontTorque, shown: shownNumber(s['xdrive.frontTorqueNm'], 0), unit: t.units.nm, size: 'lg', maxW: w1 - 32 });
-  readout(cv, x1 + 16, Y0 + 316, { label: t.traction.rearTorque, shown: shownNumber(s['xdrive.rearTorqueNm'], 0), unit: t.units.nm, size: 'lg', maxW: w1 - 32 });
-  // Передняя доля, выведенная из задней (100 − задняя), — это другая величина, чем измеренная: помечается.
-  // Источники полей — в журнале и листе диагностики, не на экране.
-  if (presentSource(s['xdrive.rearPercent']) === 'measured' && presentSource(s['xdrive.frontPercent']) === 'estimated') {
-    chip(cv, t.native.frontDerived, x1 + 16, B - 16, C.dim, w1 - 32);
-  }
-
-  // Колёса вокруг компактной схемы привода.
-  const cw = 332;
+  const cw = 400;
   const ch = (h - GAP) / 2;
-  const xl = x1 + w1 + GAP;
+  const xl = M;
   const cx = xl + cw + GAP;
-  const cWidth = 160;
+  const cWidth = 200;
   const xr = cx + cWidth + GAP;
   wheelCard(env, 'FL', xl, Y0, cw, ch);
   wheelCard(env, 'RL', xl, Y0 + ch + GAP, cw, ch);
   wheelCard(env, 'FR', xr, Y0, cw, ch);
   wheelCard(env, 'RR', xr, Y0 + ch + GAP, cw, ch);
-  const sh = Math.min(XRAY_H_TRACTION, Math.floor((cWidth * IMG_H) / IMG_W));
+  const sh = Math.min(XRAY_H_WHEELS, Math.floor((cWidth * IMG_H) / IMG_W));
   env.images.image('xray');
   drawDrivetrain(cv, s, env.phases, { x: cx, y: Y0 + (h - sh) / 2, w: cWidth, h: sh, full: false });
 
-  // Дифференциал и ключевые показатели.
+  // Шины и задний дифференциал.
   const x3 = xr + cw + GAP;
   const w3 = W - M - x3;
-  const inner = w3 - 32;
-  const half = (inner - 32) / 2; // две колонки, промежуток 32
-  const vehicle = state.mode === 'vehicle';
-  const dh = vehicle ? 192 : 150;
-  panel(cv, x3, Y0, w3, dh, { title: vehicle ? t.native.extra.lockTitle : t.traction.diff });
-  if (state.mode === 'vehicle') {
-    // GHAS: момент блокировки по чтению (статус, не доказанный факт) и заданный, Н·м; степени в % источник не даёт
-    const ex = state.snapshot.extra;
-    readout(cv, x3 + 16, Y0 + 42, { label: 'Блокировка', shown: shownExtra(ex['rearLock.torqueNm'], 1), unit: t.units.nm, size: 'sm', maxW: half });
-    readout(cv, x3 + w3 - 16, Y0 + 42, { label: 'Задано', shown: shownExtra(ex['rearLock.targetNm'], 1), unit: t.units.nm, size: 'sm', align: 'right', maxW: half });
-    // четыре отдельных показателя — ячейки «подпись над значением» в две колонки с явным промежутком (в 0.1.7 они
-    // стояли парами в одной строке и читались слитно)
-    const cell = (cx: number, cy: number, label: string, shown: Shown, unit: string, right: boolean) => {
-      const al = right ? 'right' : 'left';
-      text(cv, label, cx, cy, 12, C.dim, { align: al, maxW: half });
-      text(cv, shown.ok ? `${shown.text}${unit ? ` ${unit}` : ''}` : shown.text, cx, cy + 21, 14, shown.ok ? C.text : C.dim, { align: al, maxW: half, ellipsis: false });
-      if (!shown.ok) {
-        const dw = width(cv, shown.text, 14);
-        statusTag(cv, shown.quality, right ? cx - dw - 10 - Math.min(half - dw - 10, 110) : cx + dw + 10, cy + 20, 12, half - dw - 10);
-      }
-    };
-    cell(x3 + 16, Y0 + 110, t.native.extra.lockBlock, shownCode(ex['rearLock.state'], GHAS_STATES), '', false);
-    cell(x3 + w3 - 16, Y0 + 110, t.native.extra.lockOil, shownExtra(ex['rearLock.oilC'], 0), t.units.celsius, true);
-    cell(x3 + 16, Y0 + 156, t.native.extra.lockPosition, shownExtra(ex['rearLock.positionInc'], 0), t.native.extra.lockIncrement, false);
-    cell(x3 + w3 - 16, Y0 + 156, t.native.extra.lockSpeedDelta, shownExtra(ex['rearLock.deltaRpm'], 0), t.units.rpm, true);
-  } else {
-    readout(cv, x3 + 16, Y0 + 42, { label: t.traction.diffState, shown: shownSignal(s['rearDiff.lockState'], (v) => t.diffLock[v]), size: 'md', maxW: half });
-    readout(cv, x3 + w3 - 16, Y0 + 42, { label: t.traction.diffPercent, shown: shownNumber(s['rearDiff.lockPercent'], 0), unit: t.units.percent, size: 'md', align: 'right', maxW: half });
-  }
-  const ky = Y0 + dh + GAP;
-  const kh = B - ky;
-  panel(cv, x3, ky, w3, kh, { title: t.traction.keyMetrics });
-  const c2 = x3 + 16 + half + 32;
-  readout(cv, x3 + 16, ky + 40, { label: t.terrain.speed, shown: shownNumber(s.vehicleSpeedKmh, 1), unit: t.units.km_h, size: 'sm', maxW: half });
-  readout(cv, c2, ky + 40, { label: t.session.maxTorque, shown: extremum(state.session.maxEngineTorque, 0), unit: t.units.nm, size: 'sm', maxW: half });
-  const ses = state.session;
-  const nowMax = state.mode === 'vehicle' ? null : maxSlipNow(asDomain(state.snapshot));
-  readout(cv, x3 + 16, ky + 104, {
-    label: state.mode === 'vehicle' ? t.native.extra.maxWheelDelta : t.session.maxSlip,
-    shown: extremum(ses.maxSlipOverall, 0),
-    unit: ses.maxSlipOverall ? `${t.units.percent} ${t.wheels[ses.maxSlipOverall.wheel].short}` : t.units.percent,
-    size: 'sm',
-    maxW: half,
+  const th = 236;
+  panel(cv, x3, Y0, w3, th, { title: n.wheels.tyres });
+  const colW = (w3 - 32 - 24) / 2;
+  WHEELS.forEach((wh, i) => {
+    const px = x3 + 16 + (i % 2) * (colW + 24);
+    const py = Y0 + 50 + Math.floor(i / 2) * 92;
+    readout(cv, px, py, { label: `${t.wheels[wh].short} · ${t.wheels[wh].long}`, shown: shownNumber(s[`tyrePressure.${wh}`], 1), unit: t.units.bar, size: 'md', maxW: colW });
   });
-  // Давление тормозной системы по контурам (DSC), не вмешательство по колёсам
+  const dy = Y0 + th + GAP;
+  panel(cv, x3, dy, w3, B - dy, { title: n.wheels.diff });
+  const half = (w3 - 32 - 24) / 2;
   const ex = state.snapshot.extra;
-  // IB_G05: ГТЦ и система; DSC_G30N: контуры 1/2 — что ответил опознанный вариант
-  const ib = ex['brakePressure.tmc'].quality !== 'unavailable' || ex['brakePressure.system'].quality !== 'unavailable';
-  const p1 = shownExtra(ex[ib ? 'brakePressure.tmc' : 'brakePressure.circuit1'], 1);
-  const p2 = shownExtra(ex[ib ? 'brakePressure.system' : 'brakePressure.circuit2'], 1);
-  readout(cv, c2, ky + 104, { label: ib ? t.native.extra.brakeTmc : t.native.extra.brakeCircuit1, shown: p1, unit: t.units.bar, size: 'sm', maxW: half });
-  readout(cv, c2, ky + 168, { label: ib ? t.native.extra.brakeSystem : t.native.extra.brakeCircuit2, shown: p2, unit: t.units.bar, size: 'sm', maxW: half });
-  const my = ky + 176;
-  const peakLabel = state.mode === 'vehicle' ? t.native.extra.maxWheelDeltaPerWheel : t.session.maxSlipWheel;
-  wrapText(cv, peakLabel, 13, half, {}, 2).forEach((line, i) => text(cv, line, x3 + 16, my + i * 19, 13, C.dim, { maxW: half }));
-  if (nowMax) text(cv, `${t.traction.now} ${formatNumber(nowMax.value, 0)} ${t.units.percent} ${t.wheels[nowMax.wheel].short}`, c2, ky + 236, 13, C.dim, { maxW: half });
-  WHEELS.forEach((w, i) => {
-    const d = extremum(ses.maxSlip[w], 0);
-    const cellW = (half - 28) / 2; // две ячейки «колесо значение» в левой колонке, промежуток 28
-    const px = x3 + 16 + (i % 2) * (cellW + 28);
-    const py = my + 44 + Math.floor(i / 2) * 24;
-    const lw = text(cv, t.wheels[w].short, px, py, 14, C.ice, { maxW: cellW / 2 });
-    text(cv, d.ok ? `${d.text} ${t.units.percent}` : d.text, px + lw + 6, py, 14, C.text, { maxW: cellW - lw - 6, ellipsis: false, attach: true });
-  });
-}
-
-/* ============================== Подвеска ============================== */
-
-function heightBar(cv: Surface, x: number, y: number, h: number, v: number | null): void {
-  cv.fillRect(x, y, 14, h, C.track);
-  const mid = y + h / 2;
-  cv.fillRect(x - 4, mid, 22, 2, C.dim);
-  if (v === null) return;
-  const f = Math.max(-1, Math.min(1, v / HEIGHT_RANGE_MM));
-  const len = (h / 2) * Math.abs(f);
-  cv.fillRect(x + 1, f >= 0 ? mid - len : mid + 2, 12, len, f >= 0 ? C.ice : C.warn);
-}
-
-function cornerCard(env: PageEnv, w: Wheel, x: number, y: number, cw: number, ch: number): void {
-  const { cv } = env;
-  const s = env.state.snapshot.signals;
-  panel(cv, x, y, cw, ch);
-  const inner = cw - 32 - 44; // справа — полоса высоты
-  wheelHead(cv, w, x + 16, y + 32, cw - 32);
-  const relative = { label: t.suspension.cornerLabel, shown: shownNumber(s[`suspensionHeight.${w}`], 0, true) };
-  const sensor = { label: t.native.extra.rideHeightSensor, shown: shownExtra(env.state.snapshot.extra[`rideHeightSensor.${w}`], 0, true) };
-  // В машине реально читается DC05. Делаем его главным показанием, сохраняя его физический смысл.
-  const [primary, secondary] = env.state.mode === 'vehicle' ? [sensor, relative] : [relative, sensor];
-  readout(cv, x + 16, y + 50, { ...primary, unit: t.units.mm, size: 'lg', statusBelow: true, maxW: inner });
-  const height = env.state.mode === 'vehicle' ? usableExtra(env.state.snapshot.extra[`rideHeightSensor.${w}`]) : usableNumber(s[`suspensionHeight.${w}`]);
-  heightBar(cv, x + cw - 40, y + 50, ch - 80, height);
-  // Выход датчика высоты VDP в мм — абсолютная величина датчика, не отклонение от нормального уровня
-  readout(cv, x + 16, y + ch - 60, { ...secondary, unit: t.units.mm, size: 'sm', maxW: inner });
-}
-
-/** Схема сверху (topdown-schematic-v2.png): 887 × 1774, центры шин и пружин как в TopDownCar. */
-const TOP_W = 887;
-const TOP_H = 1774;
-const WHEEL_POS: Record<Wheel, { x: number; y: number }> = { FL: { x: 150, y: 440 }, FR: { x: 738, y: 440 }, RL: { x: 150, y: 1426 }, RR: { x: 738, y: 1426 } };
-const SPRING_POS: Record<Wheel, { x: number; y: number }> = { FL: { x: 283, y: 412 }, FR: { x: 604, y: 412 }, RL: { x: 283, y: 1420 }, RR: { x: 604, y: 1420 } };
-const TYRE_W = 84;
-const TYRE_H = 276;
-
-function topdown(env: PageEnv, key: 'topdownLarge' | 'topdownSmall', cx: number, y: number, h: number, opts: { labels: boolean; springs: SignalMap | null; tyreKnown?: Record<Wheel, boolean> }): void {
-  const { cv } = env;
-  const sc = h / TOP_H;
-  const w = TOP_W * sc;
-  const x = cx - w / 2;
-  const img = env.images.image(key);
-  if (img) cv.image(img.id, x, y, w, h);
-  else cv.strokeRoundRect(x, y, w, h, 20, 1, C.tick);
-  const P = (p: { x: number; y: number }): [number, number] => [x + p.x * sc, y + p.y * sc];
-  if (opts.tyreKnown) {
-    for (const wh of WHEELS) {
-      const [px, py] = P(WHEEL_POS[wh]);
-      const tw = (TYRE_W + 12) * sc;
-      const th = (TYRE_H + 12) * sc;
-      if (opts.tyreKnown[wh]) cv.strokeRoundRect(px - tw / 2, py - th / 2, tw, th, 22 * sc, 1.2, withA(C.ice, 0.6));
-      else for (let k = 0; k < th; k += 8) cv.fillRect(px - tw / 2, py - th / 2 + k, 1.2, 4, withA('#8a95a6', 0.6));
-    }
-  }
-  if (opts.springs) {
-    for (const wh of WHEELS) {
-      const v = usableNumber(opts.springs[`suspensionHeight.${wh}`]);
-      const [px, py] = P(SPRING_POS[wh]);
-      if (v === null) {
-        cv.arc(px, py, 4, 5.5, 0, 360, withA('#8a95a6', 0.6));
-        continue;
-      }
-      const len = (Math.max(-HEIGHT_RANGE_MM, Math.min(HEIGHT_RANGE_MM, v)) / HEIGHT_RANGE_MM) * 26;
-      const col = v >= 0 ? C.ice : C.warn;
-      cv.line(px, py, px, py - len, 4, col);
-      cv.circle(px, py, 4.5, col);
-    }
-  }
-  if (opts.labels) {
-    for (const wh of WHEELS) {
-      const left = wh === 'FL' || wh === 'RL';
-      const p = WHEEL_POS[wh];
-      const [lx, ly] = P({ x: left ? p.x - TYRE_W / 2 - 16 : p.x + TYRE_W / 2 + 16, y: p.y });
-      text(cv, t.wheels[wh].short, lx, ly - 2, 14, C.text, { align: left ? 'right' : 'left', maxW: 48 });
-      text(cv, t.wheels[wh].code, lx, ly + 18, 11, C.dim, { align: left ? 'right' : 'left', maxW: 48 });
-    }
-  }
-}
-
-function frontMark(cv: Surface, cx: number, y: number): void {
-  cv.fill([[cx, y], [cx + 6, y + 8], [cx - 6, y + 8]], C.ice);
-  caps(cv, t.terrain.front, cx, y + 22, 11, C.ice, 'center', 120);
-}
-
-export function suspensionPage(env: PageEnv): void {
-  const { cv, state } = env;
-  const s = state.snapshot.signals;
-  const B = pageBottom(cv);
-  const h = B - Y0;
-  const lw = 280;
-  panel(cv, M, Y0, lw, h, { title: t.terrain.suspensionLevel });
-  readout(cv, M + 16, Y0 + 44, { label: t.suspension.level, shown: suspensionReading(state), size: 'md', statusBelow: true, maxW: lw - 32 });
-  suspensionChoices(state).forEach((l, i) => {
-    const ly = Y0 + 160 + i * 38;
-    const on = l.on;
-    if (on) cv.fillRect(M + 12, ly, lw - 24, 34, withA(C.ice, 0.08));
-    cv.fillRect(M + 12, ly, 2, 34, on ? C.ice : C.track);
-    cv.fillRect(M + 24, ly + 14, 7, 7, on ? C.ice : C.tick);
-    text(cv, l.label, M + 40, ly + 24, 15, on ? C.text : C.dim, { maxW: lw - 56 });
-  });
-
-  const cw = 312;
-  const ch = (h - GAP) / 2;
-  const xl = M + lw + GAP;
-  const cx0 = xl + cw + GAP;
-  const cWidth = 360;
-  const xr = cx0 + cWidth + GAP;
-  cornerCard(env, 'FL', xl, Y0, cw, ch);
-  cornerCard(env, 'RL', xl, Y0 + ch + GAP, cw, ch);
-  cornerCard(env, 'FR', xr, Y0, cw, ch);
-  cornerCard(env, 'RR', xr, Y0 + ch + GAP, cw, ch);
-  const ccx = cx0 + cWidth / 2;
-  frontMark(cv, ccx, Y0 + 2);
-  topdown(env, 'topdownLarge', ccx, Y0 + 28, TOPDOWN_H_SUSPENSION, { labels: true, springs: s });
-
-  const x3 = xr + cw + GAP;
-  const w3 = W - M - x3;
   const vehicle = state.mode === 'vehicle';
-  panel(cv, x3, Y0, w3, h, { title: vehicle ? t.native.extra.sensorHeightDeltas : t.suspension.deltas });
-  const d = vehicle ? sensorHeightDeltas(state.snapshot) : heightDeltas(cornerHeights(asDomain(state.snapshot)));
-  const mm = (v: number | null): Shown => (v === null ? NONE : { text: formatNumber(v, 0, true), quality: 'valid', ok: true });
-  const rows: [string, Shown][] = [
-    [t.suspension.frontDelta, mm(d.frontDelta)],
-    [t.suspension.rearDelta, mm(d.rearDelta)],
-    [t.suspension.leftRight, mm(d.leftRight)],
-    [t.suspension.frontRear, mm(d.frontRear)],
-    [t.suspension.range, d.range === null ? NONE : { text: formatNumber(d.range, 0), quality: 'valid', ok: true }],
-    [t.session.maxHeightRange, extremum(state.session.maxHeightRange, 0)],
-  ];
-  const step = Math.min(72, (B - Y0 - 44) / rows.length);
-  rows.forEach(([label, shown], i) => {
-    const ry = Y0 + 42 + i * step;
-    readout(cv, x3 + 16, ry, { label, shown, unit: t.units.mm, size: 'sm', maxW: w3 - 32 });
-    if (i < rows.length - 1) hline(cv, x3 + 16, ry + step - 4, w3 - 32);
-  });
+  const lock = vehicle ? shownExtra(ex['rearLock.torqueNm'], 0) : shownNumber(s['rearDiff.lockPercent'], 0);
+  readout(cv, x3 + 16, dy + 42, { label: n.wheels.lock, shown: lock, unit: vehicle ? t.units.nm : t.units.percent, size: 'md', maxW: half, statusBelow: true });
+  const oil = vehicle ? shownExtra(ex['rearLock.oilC'], 0) : NONE;
+  readout(cv, x3 + w3 - 16, dy + 42, { label: n.wheels.lockOil, shown: oil, unit: t.units.celsius, size: 'md', align: 'right', maxW: half, statusBelow: true });
 }
 
 /* ============================== Системы ============================== */
 
-function tempRow(cv: Surface, x: number, y: number, w: number, label: string, sig: Signal<number>, max: Extremum | null): void {
-  const v = usableNumber(sig);
-  const lw = Math.min(width(cv, label, 14), w * 0.45);
-  text(cv, label, x, y + 22, 14, C.dim, { maxW: w * 0.45 });
-  readout(cv, x + w, y - 18, { label: '', shown: shownNumber(sig, 0), unit: t.units.celsius, size: 'md', align: 'right', maxW: w - lw - 16 });
-  const m = extremum(max, 0);
-  text(cv, `${t.systems.sessionMax} ${m.text}${m.ok ? ` ${t.units.celsius}` : ''}`, x + w, y + 62, 13, C.dim, { align: 'right', maxW: w - lw - 16 });
-  bar(cv, x, y + 68, w, v, 40, 140, v !== null && v >= 115 ? C.warn : C.ice);
+function tempRow(cv: Surface, x: number, y: number, w: number, label: string, shown: Shown, value: number | null, max: Extremum | null | undefined): void {
+  const lw = Math.min(width(cv, label, 14), w * 0.5);
+  text(cv, label, x, y + 36, 14, C.dim, { maxW: w * 0.5 });
+  readout(cv, x + w, y - 18, { label: '', shown, unit: t.units.celsius, size: 'md', align: 'right', maxW: w - lw - 16 });
+  if (max !== undefined) {
+    const m = extremum(max, 0);
+    text(cv, `${t.systems.sessionMax} ${m.text}${m.ok ? ` ${t.units.celsius}` : ''}`, x + w, y + 54, 13, C.dim, { align: 'right', maxW: w - lw - 16 });
+  }
+  bar(cv, x, y + 62, w, value, 20, 140, value !== null && value >= 115 ? C.warn : C.ice);
+}
+
+function calibrationPanel(env: PageEnv, x: number, y: number, w: number, h: number): void {
+  const { cv, state } = env;
+  panel(cv, x, y, w, h, { title: n.systems.calib });
+  const inner = w - 32;
+  let ty = y + 60;
+  wrapText(cv, n.systems.calibHow, 13, inner, {}, 4).forEach((ln) => {
+    text(cv, ln, x + 16, ty, 13, C.dim, { maxW: inner });
+    ty += 21;
+  });
+  ty += 10;
+  const est = state.estimate;
+  const c = est ? est.calibration : null;
+  let status: string;
+  if (state.mode !== 'vehicle') status = 'Демо: калибровка только с данными автомобиля';
+  else if (!c) status = n.systems.calibNone;
+  else {
+    const d = new Date(c.at);
+    const pad = (v: number) => (v < 10 ? '0' : '') + v;
+    const what = [c.pitch0 !== null ? n.systems.tilt : null, c.heights ? n.systems.heights : null].filter(Boolean).join(', ');
+    status = `${n.systems.calibAt}: ${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())} · ${what}`;
+  }
+  wrapText(cv, status, 14, inner, {}, 3).forEach((ln) => {
+    text(cv, ln, x + 16, ty, 14, c ? C.text : C.warn, { maxW: inner });
+    ty += 22;
+  });
+  const msg = est ? est.message : null;
+  if (msg) {
+    wrapText(cv, msg.text, 13, inner, {}, 3).forEach((ln) => {
+      text(cv, ln, x + 16, ty, 13, msg.ok ? C.cold : C.warn, { maxW: inner });
+      ty += 20;
+    });
+  }
+  const by = y + h - 60;
+  if (env.button && env.calibrate && state.mode === 'vehicle') {
+    const bw = (inner - 16) / 2;
+    env.button(x + 16, by, bw, 44, n.systems.calibDo, env.calibrate, 'calibrate', true);
+    if (env.resetCalibration && c) env.button(x + 16 + bw + 16, by, bw, 44, n.systems.calibReset, env.resetCalibration, 'calibrate-reset');
+  } else if (state.mode === 'vehicle') {
+    text(cv, n.systems.calibNoTouch, x + 16, by + 28, 13, C.dim, { maxW: inner });
+  }
 }
 
 export function systemsPage(env: PageEnv): void {
@@ -471,94 +345,37 @@ export function systemsPage(env: PageEnv): void {
   const ses = state.session;
   const B = pageBottom(cv);
   const h = B - Y0;
-  // Силовой агрегат.
-  const w1 = 500;
-  panel(cv, M, Y0, w1, h, { title: t.systems.powertrain });
-  readout(cv, M + 16, Y0 + 42, { label: t.systems.gear, shown: shownSignal(s.gear, gearText), size: 'xl', statusBelow: true, maxW: 180 });
-  readout(cv, M + 220, Y0 + 42, {
-    label: t.systems.engineTorque,
-    shown: shownNumber(s['engine.torqueNm'], 0),
-    unit: t.units.nm,
-    size: 'lg',
-    hint: `${t.systems.sessionMax} ${extremum(ses.maxEngineTorque, 0).text}`,
-    maxW: w1 - 220 - 16,
-  });
-  readout(cv, M + 16, Y0 + 168, { label: t.systems.rpm, shown: shownNumber(s['engine.rpm'], 0), unit: t.units.rpm, size: 'md', maxW: w1 - 32 });
-  const gy = (B - Y0 - 168 - 64) / 2; // две пары «значение + полоса» до низа панели
-  const py = Y0 + 168 + 64 + Math.max(0, gy - 90) / 2;
-  readout(cv, M + 16, py, { label: t.systems.pedal, shown: shownNumber(s.acceleratorPedalPercent, 0), unit: t.units.percent, size: 'md', maxW: w1 - 32 });
-  bar(cv, M + 16, py + 70, w1 - 32, usableNumber(s.acceleratorPedalPercent), 0, 100);
-  const ty0 = py + 90;
-  readout(cv, M + 16, ty0, { label: t.systems.throttle, shown: shownNumber(s['engine.throttlePercent'], 0), unit: t.units.percent, size: 'md', maxW: w1 - 32 });
-  bar(cv, M + 16, ty0 + 70, w1 - 32, usableNumber(s['engine.throttlePercent']), 0, 100, '#b9c4d4');
-
-  // Ассистенты и температуры.
-  const x2 = M + w1 + GAP;
-  const w2 = 500;
-  const ah = 178;
-  const aw = (w2 - 64) / 2; // две колонки с промежутком 32
-  const ax2 = x2 + 16 + aw + 32;
-  panel(cv, x2, Y0, w2, ah, { title: t.systems.assists });
-  const hdcActive = usableValue(s['hdc.status']) === 'active';
-  const onOff = (v: boolean) => (v ? t.onOff.on : t.onOff.off);
-  if (state.mode === 'vehicle') {
-    // UDS DSC/IB и BDC: доступность HDC (не «работает»), состояние стабилизации, DTC из FDR+ASC, режим движения
-    const ex = state.snapshot.extra;
-    const xt = t.native.extra;
-    const fdr = usableExtra(ex['dsc.fdr']);
-    const asc = usableExtra(ex['dsc.asc']);
-    const dtc: Shown =
-      fdr === 3 && (asc === 3 || asc === 4)
-        ? { text: xt.dtc.on, quality: 'valid', ok: true }
-        : fdr === 1 && asc !== null && asc <= 2
-          ? { text: xt.dtc.off, quality: 'valid', ok: true }
-          : { text: '—', quality: fdr === null ? shownExtra(ex['dsc.fdr'], 0).quality : 'invalid', ok: false };
-    readout(cv, x2 + 16, Y0 + 40, { label: xt.hdcAvailable, shown: shownCode(ex['hdc.available'], xt.hdc), size: 'sm', maxW: aw });
-    readout(cv, ax2, Y0 + 40, { label: xt.driveMode, shown: shownCode(ex.driveMode, FES_MODES), size: 'sm', maxW: aw });
-    readout(cv, x2 + 16, Y0 + 108, { label: xt.dscFdr, shown: shownCode(ex['dsc.fdr'], xt.fdr), size: 'sm', maxW: aw });
-    readout(cv, ax2, Y0 + 108, { label: xt.dtcDerived, shown: dtc, size: 'sm', maxW: aw });
-  } else {
-    readout(cv, x2 + 16, Y0 + 40, { label: t.systems.hdc, shown: shownSignal(s['hdc.status'], (v) => t.hdc[v]), size: 'sm', valueColor: hdcActive ? C.cold : undefined, maxW: aw });
-    readout(cv, ax2, Y0 + 40, { label: t.systems.hdcSet, shown: shownNumber(s['hdc.setSpeedKmh'], 0), unit: t.units.km_h, size: 'sm', maxW: aw });
-    readout(cv, x2 + 16, Y0 + 108, { label: t.systems.dsc, shown: shownSignal(s['dsc.status'], onOff), size: 'sm', maxW: aw });
-    readout(cv, ax2, Y0 + 108, { label: t.systems.dtc, shown: shownSignal(s['dtc.status'], onOff), size: 'sm', maxW: aw });
-  }
-  const ty = Y0 + ah + GAP;
-  panel(cv, x2, ty, w2, B - ty, { title: t.systems.temps });
-  const rowH = Math.max(80, (B - ty - 44) / 3);
-  tempRow(cv, x2 + 16, ty + 40, w2 - 32, t.systems.gearbox, s['temperature.gearboxC'], ses.maxGearboxTemp);
-  tempRow(cv, x2 + 16, ty + 40 + rowH, w2 - 32, t.systems.coolant, s['temperature.coolantC'], ses.maxCoolantTemp);
-  tempRow(cv, x2 + 16, ty + 40 + 2 * rowH, w2 - 32, t.systems.oil, s['temperature.engineOilC'], ses.maxOilTemp);
-
-  // Шины.
-  const x3 = x2 + w2 + GAP;
-  const w3 = W - M - x3;
-  panel(cv, x3, Y0, w3, h, { title: t.systems.tyres });
-  const known = {} as Record<Wheel, boolean>;
-  for (const w of WHEELS) known[w] = usableNumber(s[`tyrePressure.${w}`]) !== null;
-  const ccx = x3 + w3 / 2;
-  const carY = Y0 + 44 + (h - 52 - TOPDOWN_H_SYSTEMS) / 2;
-  frontMark(cv, ccx, carY - 26);
-  topdown(env, 'topdownSmall', ccx, carY, TOPDOWN_H_SYSTEMS, { labels: false, springs: null, tyreKnown: known });
-  // по сторонам от схемы: ширина схемы (887/1774 × высота) и отметки шин
-  const carHalf = (TOP_W / TOP_H) * TOPDOWN_H_SYSTEMS / 2 + 14;
-  const tw = w3 / 2 - carHalf - 16 - 8;
-  const tyre = (w: Wheel, x: number, y: number, right: boolean) => {
-    const al = right ? 'right' : 'left';
-    const sw = text(cv, t.wheels[w].short, x, y, 16, C.text, { align: al, maxW: tw / 2 });
-    if (!right) text(cv, t.wheels[w].code, x + sw + 8, y, 11, C.dim, { maxW: tw - sw - 8, attach: true });
-    else text(cv, t.wheels[w].code, x - sw - 8, y, 11, C.dim, { align: 'right', maxW: tw - sw - 8, attach: true });
-    readout(cv, x, y + 8, { label: t.systems.pressure, shown: shownNumber(s[`tyrePressure.${w}`], 1), unit: t.units.bar, size: 'sm', align: al, maxW: tw });
-    readout(cv, x, y + 92, { label: t.systems.tyreTemp, shown: shownNumber(s[`tyreTemperature.${w}`], 0), unit: t.units.celsius, size: 'sm', align: al, maxW: tw });
-  };
-  const ry = Math.max(Y0 + 268, B - 172);
-  tyre('FL', x3 + 16, Y0 + 66, false);
-  tyre('FR', x3 + w3 - 16, Y0 + 66, true);
-  tyre('RL', x3 + 16, ry, false);
-  tyre('RR', x3 + w3 - 16, ry, true);
-
+  const cw = (W - 2 * M - 2 * GAP) / 3;
+  // Трансмиссия и ассистенты.
+  const x1 = M;
+  const th = 200;
+  panel(cv, x1, Y0, cw, th, { title: n.systems.drive });
+  readout(cv, x1 + 16, Y0 + 42, { label: t.systems.gear, shown: shownSignal(s.gear, gearText), size: 'xl', statusBelow: true, maxW: 150 });
+  readout(cv, x1 + 190, Y0 + 42, { label: t.native.extra.driveMode, shown: driveModeShown(state), size: 'md', statusBelow: true, maxW: cw - 190 - 16 });
+  const ay = Y0 + th + GAP;
+  const ah = B - ay;
+  panel(cv, x1, ay, cw, ah, { title: n.offroad.assists });
+  if (isEstimate(s['dsc.status']) || isEstimate(s['hdc.status'])) estChip(cv, x1 + cw - 16, ay + 29);
+  const half = (cw - 32 - 24) / 2;
+  readout(cv, x1 + 16, ay + 42, { label: n.offroad.dsc, shown: dscReading(state), size: 'md', statusBelow: true, maxW: half });
+  readout(cv, x1 + 16 + half + 24, ay + 42, { label: n.offroad.hdc, shown: shownSignal(s['hdc.status'], (v) => n.hdcState[v]), size: 'md', statusBelow: true, maxW: half });
   // Только доступ разработчика: лист снимка чтения (в обычном запуске кнопки нет).
-  if (env.button && env.openDiagnostics) env.button(M + 252, Y0 + 176, w1 - 268, 40, DIAG.open, env.openDiagnostics, 'dev-diagnostics');
+  if (env.button && env.openDiagnostics) env.button(x1 + 16, B - 56, cw - 32, 40, DIAG.open, env.openDiagnostics, 'dev-diagnostics');
+
+  // Температуры.
+  const x2 = x1 + cw + GAP;
+  panel(cv, x2, Y0, cw, h, { title: n.systems.temps });
+  const rowH = Math.max(86, (h - 48) / 4);
+  const ex = state.snapshot.extra;
+  const diffOil = state.mode === 'vehicle' ? shownExtra(ex['rearLock.oilC'], 0) : NONE;
+  const diffOilV = diffOil.ok && ex['rearLock.oilC'].value !== null ? ex['rearLock.oilC'].value : null;
+  tempRow(cv, x2 + 16, Y0 + 66, cw - 32, t.systems.gearbox, shownNumber(s['temperature.gearboxC'], 0), usableNumber(s['temperature.gearboxC']), ses.maxGearboxTemp);
+  tempRow(cv, x2 + 16, Y0 + 66 + rowH, cw - 32, t.systems.coolant, shownNumber(s['temperature.coolantC'], 0), usableNumber(s['temperature.coolantC']), ses.maxCoolantTemp);
+  tempRow(cv, x2 + 16, Y0 + 66 + 2 * rowH, cw - 32, t.systems.oil, shownNumber(s['temperature.engineOilC'], 0), usableNumber(s['temperature.engineOilC']), ses.maxOilTemp);
+  tempRow(cv, x2 + 16, Y0 + 66 + 3 * rowH, cw - 32, n.systems.diffOil, diffOil, diffOilV, undefined);
+
+  // Калибровка оценок.
+  calibrationPanel(env, x2 + cw + GAP, Y0, W - M - (x2 + cw + GAP), h);
 }
 
 /* ============================== Камеры ============================== */
@@ -575,8 +392,8 @@ function cameraPlaceholder(cv: Surface, x: number, y: number, w: number, h: numb
 }
 
 /**
- * Кадр одной камеры. Данные автомобиля: живого изображения в приложении нет — заглушка «Видео не подключено»
- * (без демо-снимков). Демо разработчика: локальный снимок с пометкой ДЕМО или смоделированная потеря.
+ * Кадр одной камеры. Данные автомобиля: живого изображения нет — заглушка «Недоступно» (без демо-снимков).
+ * Демо разработчика: локальный снимок с пометкой ДЕМО или смоделированная потеря.
  */
 function cameraFrame(env: PageEnv, id: CameraId, x: number, y: number, w: number, h: number, large: boolean): void {
   const { cv, state } = env;
@@ -637,7 +454,15 @@ export function camerasPage(env: PageEnv): void {
 }
 
 export type PageFn = (env: PageEnv) => void;
-export const PAGES: readonly PageFn[] = [terrainPage, tractionPage, suspensionPage, systemsPage, camerasPage];
+export const PAGES: readonly PageFn[] = [offroadPage, wheelsPage, systemsPage, camerasPage];
 
 /** Используется тестами: все страницы и их число совпадают с вкладками. */
 export const PAGE_COUNT = PAGES.length;
+
+/** Сигналы, которые экраны показывают (для тестов полноты). */
+export const SHOWN_SIGNALS: readonly SignalId[] = [
+  'attitude.pitchDeg', 'attitude.rollDeg', 'suspension.level', 'xdrive.frontPercent', 'xdrive.rearPercent', 'dsc.status', 'dtc.status', 'hdc.status', 'gear',
+  'temperature.gearboxC', 'temperature.coolantC', 'temperature.engineOilC',
+  ...WHEELS.map((w) => `wheelSpeed.${w}` as SignalId), ...WHEELS.map((w) => `wheelSlip.${w}` as SignalId), ...WHEELS.map((w) => `brakeIntervention.${w}` as SignalId),
+  ...WHEELS.map((w) => `suspensionHeight.${w}` as SignalId), ...WHEELS.map((w) => `tyrePressure.${w}` as SignalId),
+];

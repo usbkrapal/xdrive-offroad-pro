@@ -15,6 +15,7 @@ import { sensorHeightDeltas, wheelDeltaMagnitude } from '../vehicle/derived';
 import { EXTRA_IDS, type ExtraId } from '../vehicle/uds/ecus';
 import { UdsReader, type EcuDiagnostics, type PollingView } from '../vehicle/uds/reader';
 import { ReadOnlyTasu, type TasuSignals, type TasuStats } from '../vehicle/uds/tasu';
+import { OffroadEstimator, type CalibResult, type CalibStore, type EstimateStatus } from '../vehicle/estimate';
 
 export type DataMode = 'demo' | 'vehicle';
 export const DATA_MODES: readonly DataMode[] = ['demo', 'vehicle'];
@@ -73,6 +74,8 @@ export interface NativeState {
   readonly vehicle: VehicleStatus | null;
   /** Увеличивается при смене режима или новой сессии — для сброса фаз анимации/кэшей. */
   readonly epoch: number;
+  /** Калибровка оценок и последнее сообщение (только автомобиль; null в демо). */
+  readonly estimate: EstimateStatus | null;
 }
 
 export const isScenario = (v: unknown): v is ScenarioId => typeof v === 'string' && (SCENARIO_IDS as readonly string[]).indexOf(v) >= 0;
@@ -80,6 +83,8 @@ export const isMode = (v: unknown): v is DataMode => v === 'demo' || v === 'vehi
 
 interface Source {
   state(): Omit<NativeState, 'mode' | 'scenarioId' | 'epoch'>;
+  calibrate(): CalibResult;
+  resetCalibration(): CalibResult;
   setScenario(id: ScenarioId): void;
   setPaused(p: boolean): boolean;
   newSession(): void;
@@ -107,7 +112,13 @@ class DemoSource implements Source {
       this.wrappedFrom = s.snapshot;
       this.wrapped = { ...(s.snapshot as unknown as NativeSnapshot), extra: NO_EXTRA };
     }
-    return { snapshot: this.wrapped as NativeSnapshot, session: s.session, paused: s.paused, vehicle: null };
+    return { snapshot: this.wrapped as NativeSnapshot, session: s.session, paused: s.paused, vehicle: null, estimate: null };
+  }
+  calibrate(): CalibResult {
+    return { ok: false, text: 'Демо: калибровка только с данными автомобиля' };
+  }
+  resetCalibration(): CalibResult {
+    return this.calibrate();
   }
   setScenario(id: ScenarioId) {
     this.store.setScenario(id);
@@ -149,6 +160,7 @@ class VehicleSource implements Source {
   private timer: ReturnType<typeof setInterval> | null;
   private readonly tasu: ReadOnlyTasu | null = null;
   private readonly uds: UdsReader | null = null;
+  private readonly estimator: OffroadEstimator;
   private visible = true;
   private disposed = false;
   /** Первая сводка — через 60 с после включения, затем раз в LOG_SUMMARY_MS. */
@@ -158,8 +170,10 @@ class VehicleSource implements Source {
     private readonly now: Now,
     private readonly log?: Log,
     tasuSignals?: TasuSignals,
+    calibStore?: CalibStore,
   ) {
     this.t0 = now();
+    this.estimator = new OffroadEstimator(calibStore ?? null);
     this.adapter = new VehicleAdapter(watch, () => this.now() - this.t0, log);
     this.adapter.start();
     if (tasuSignals) {
@@ -182,7 +196,8 @@ class VehicleSource implements Source {
     const simTimeMs = this.now() - this.t0;
     this.builtRev = this.adapter.revision;
     this.builtAt = simTimeMs;
-    return { simTimeMs, scenarioId: null, signals: this.adapter.signals(simTimeMs), extra: this.adapter.extras(simTimeMs) };
+    const extra = this.adapter.extras(simTimeMs);
+    return { simTimeMs, scenarioId: null, signals: this.estimator.apply(this.adapter.signals(simTimeMs), extra, simTimeMs), extra };
   }
   /** Снимок свежий: ни нового отсчёта, ни STALE_CHECK_MS с прошлой сборки. */
   private current(): NativeSnapshot {
@@ -210,7 +225,21 @@ class VehicleSource implements Source {
     }
   }
   state() {
-    return { snapshot: this.current(), session: this.session, paused: false, vehicle: this.adapter.status() };
+    return { snapshot: this.current(), session: this.session, paused: false, vehicle: this.adapter.status(), estimate: this.estimator.status() };
+  }
+  calibrate(): CalibResult {
+    const at = this.now() - this.t0;
+    const snap = this.build();
+    const r = this.estimator.calibrate(snap.signals, snap.extra, at);
+    if (this.log) this.log.info(`calibration: ${r.ok ? 'ok' : 'refused'} — ${r.text}`);
+    this.snapshot = this.build();
+    return r;
+  }
+  resetCalibration(): CalibResult {
+    const r = this.estimator.resetCalibration();
+    if (this.log) this.log.info('calibration: reset');
+    this.snapshot = this.build();
+    return r;
   }
   setScenario() {}
   /** Живые данные не ставятся на паузу. */
@@ -249,6 +278,8 @@ export interface ModelDeps {
   readonly log?: Log;
   /** Только чтение по UDS (InternalTasu); без него — только SOME/IP. */
   readonly tasu?: TasuSignals;
+  /** Хранение калибровки оценок (настройки приложения). */
+  readonly calib?: CalibStore;
 }
 
 export class NativeModel {
@@ -258,7 +289,7 @@ export class NativeModel {
   private epoch = 0;
   private disposed = false;
 
-  private view: PollingView = 'terrain';
+  private view: PollingView = 'offroad';
 
   constructor(
     private readonly deps: ModelDeps,
@@ -271,7 +302,7 @@ export class NativeModel {
   }
 
   private create(): Source {
-    const source = this.mode === 'vehicle' ? new VehicleSource(this.deps.watch, this.deps.now, this.deps.log, this.deps.tasu) : new DemoSource(this.scenario, this.deps.now);
+    const source = this.mode === 'vehicle' ? new VehicleSource(this.deps.watch, this.deps.now, this.deps.log, this.deps.tasu, this.deps.calib) : new DemoSource(this.scenario, this.deps.now);
     source.setView(this.view);
     return source;
   }
@@ -310,6 +341,15 @@ export class NativeModel {
   newSession(): void {
     this.source.newSession();
     this.epoch++;
+  }
+
+  /** Калибровка оценок (ровное место, уровень «Норма», машина стоит). */
+  calibrate(): CalibResult {
+    return this.source.calibrate();
+  }
+
+  resetCalibration(): CalibResult {
+    return this.source.resetCalibration();
   }
 
   /** Снимок диагностики режима «Автомобиль» (null в демо). Собирается по запросу, не в цикле кадра. */

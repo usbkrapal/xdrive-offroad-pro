@@ -20,16 +20,17 @@ import {
   packetPeriod,
   shaftRate,
   SLIP_HIGH_PCT,
+  SLIP_VISIBLE_PCT,
   tyreSurface,
   type AxleLoad,
   type MotionModel,
 } from '../../../src/components/motion';
 import { IMAGE_ID } from '../assets/spec';
-import { formatNumber, shownNumber, shownSignal } from '../format';
+import { formatNumber, presentSource, shownNumber, shownSignal } from '../format';
 import type { Pt, Surface } from '../platform/kitTypes';
 import { T } from '../strings';
 import { C, withA } from './palette';
-import { text, width } from './ui';
+import { numFont, text, width } from './ui';
 
 export const IMG_W = 1122;
 export const IMG_H = 1402;
@@ -46,11 +47,6 @@ const STRUT: Record<Wheel, Pt> = { FL: [380, 205], FR: [741, 205], RL: [298, 892
 const LEFT = (w: Wheel) => w === 'FL' || w === 'RL';
 const LUG_PITCH = 24;
 const LUG_STEPS = 8;
-const PISTONS = [
-  [506, 0], [506, 270], [506, 90], [506, 180],
-  [614, 180], [614, 90], [614, 270], [614, 0],
-].map(([px, off], i) => ({ x: px, y: 122 + (i % 4) * 30, off }));
-const PISTON_STROKES = 4;
 const GEAR_TURNS = 2;
 const COIL = { front: { len: 56, wid: 24 }, rear: { len: 60, wid: 26 } } as const;
 const COIL_STRETCH = 0.38;
@@ -225,23 +221,6 @@ export function drawDrivetrain(cv: Surface, s: SignalMap, ph: Phases, box: Stage
   const running = motion.engine === 'running';
   const engineDrive = running && motion.engineDirection === 'drive';
   const driveLoad = engineDrive ? (motion.engineLoad ?? 0) : 0;
-
-  // Двигатель: поршни V8 — ход по фазе оборотов; под тягой — циан.
-  if (motion.engine !== 'missing') {
-    const pe = ph.get('eng');
-    for (const p of PISTONS) {
-      const wave = Math.sin(((pe * PISTON_STROKES * 360 + p.off) * Math.PI) / 180);
-      const scale = running ? 0.8 + 0.2 * wave : 1;
-      const op = running ? 0.6 + 0.4 * wave : 0.4;
-      const [cx, cy] = P([p.x, p.y]);
-      const r = 12 * sc * scale;
-      const fill = engineDrive ? withA(C.flowGlow, (0.22 + driveLoad * 0.3) * op) : withA('#d2deec', 0.16 * op);
-      const edge = engineDrive ? withA('#9fe2ff', op) : withA('#e2ecf8', 0.75 * op);
-      cv.circle(cx, cy, r, fill);
-      cv.arc(cx, cy, r - L(0.8), r + L(0.8), 0, 360, edge);
-      cv.circle(cx, cy, 5 * sc * scale, withA(engineDrive ? '#e6f7ff' : '#ecf3fa', 0.7 * op));
-    }
-  }
 
   const inputLoad: AxleLoad = { level: motion.engineLoad, source: null, direction: motion.engineDirection };
   drawShaft(cv, PATH.input, inputLoad, { axle: false, rotating: running, phase: ph.get('input'), spin: motion.engine === 'missing' ? null : ph.get('eng'), thin: false }, P, L);
@@ -508,44 +487,29 @@ function clipLine(cv: Surface, a: Pt, b: Pt, y0: number, y1: number, w: number, 
   cv.line(ax, ay, bx, by, w, c);
 }
 
-/** Выноски, подписи колёс и пояснение к пружинам (только полный режим «Рельефа»). */
+/** Выноски (доли осей, передача, задний дифференциал), подписи и состояние колёс, легенда цветов (только «Бездорожье»). */
 function drawAnnotations(cv: Surface, s: SignalMap, box: StageBox, sc: number, ox: number, oy: number): void {
   const t = T;
+  const n = T.native.offroad;
   const X = (x: number) => ox + x * sc;
   const Y = (y: number) => oy + y * sc;
   const num = (sig: SignalMap['engine.rpm'], d: number, unit: string) => {
     const v = shownNumber(sig, d);
     return { ok: v.ok, text: v.ok ? `${v.text} ${unit}` : `— ${t.quality[v.quality]}`, q: v.quality };
   };
-  const lines = (parts: { ok: boolean; text: string; q: keyof typeof t.quality }[], join = false) =>
-    parts.some((p) => p.ok) ? { ok: true, lines: join ? [parts.map((p) => p.text).join(' · ')] : parts.map((p) => p.text) } : { ok: false, lines: [t.quality[parts[0].q]] };
+  const lines = (parts: { ok: boolean; text: string; q: keyof typeof t.quality }[]) =>
+    parts.some((p) => p.ok) ? { ok: true, lines: parts.map((p) => p.text) } : { ok: false, lines: [t.quality[parts[0].q]] };
   const gear = shownSignal(s.gear, gearText);
-  const front = usableNumber(s['xdrive.frontPercent']);
-  const rear = usableNumber(s['xdrive.rearPercent']);
-  const pct = (v: number | null) => (v === null ? '—' : formatNumber(v, 0));
   const diffState = shownSignal(s['rearDiff.lockState'], (v) => t.diffLock[v]);
   const diffPct = num(s['rearDiff.lockPercent'], 0, t.units.percent);
   const diff = lines([{ ok: diffState.ok, text: diffState.ok ? diffState.text : `— ${t.quality[diffState.quality]}`, q: diffState.quality }, diffPct]);
   if (usableValue(s['rearDiff.lockState']) === null) diff.ok = false;
+  const est = presentSource(s['xdrive.frontPercent']) === 'estimated' ? ` · ${T.native.estimate}` : '';
   const callouts = [
-    { side: 'left', y: 100, anchor: [462, 125], label: t.drivetrain.engine, ...lines([num(s['engine.rpm'], 0, t.units.rpm), num(s['engine.torqueNm'], 0, t.units.nm)]) },
-    { side: 'left', y: 610, anchor: [A.frontDiff[0] - 24, A.frontDiff[1] + 20], label: t.drivetrain.frontAxle, ...lines([num(s['xdrive.frontPercent'], 0, t.units.percent)]) },
-    { side: 'left', y: 1190, anchor: [500, 1032], label: t.drivetrain.rearAxle, ...lines([num(s['xdrive.rearPercent'], 0, t.units.percent)]) },
-    {
-      side: 'right',
-      y: 440,
-      anchor: [612, 420],
-      label: t.drivetrain.gearbox,
-      ...lines([{ ok: gear.ok, text: gear.ok ? gear.text : `— ${t.quality[gear.quality]}`, q: gear.quality }, num(s['temperature.gearboxC'], 0, t.units.celsius)], true),
-    },
-    {
-      side: 'right',
-      y: 640,
-      anchor: [618, 560],
-      label: t.drivetrain.transfer,
-      ...(front !== null || rear !== null ? { ok: true, lines: [`${pct(front)} / ${pct(rear)} ${t.units.percent}`] } : lines([num(s['xdrive.frontPercent'], 0, t.units.percent)])),
-    },
-    { side: 'right', y: 1170, anchor: [A.rearDiff[0] + DIFF_R, A.rearDiff[1] + 14], label: t.drivetrain.rearDiff, ...diff },
+    { side: 'left', y: 610, anchor: [A.frontDiff[0] - 24, A.frontDiff[1] + 20], label: t.drivetrain.frontAxle + est, ...lines([num(s['xdrive.frontPercent'], 0, t.units.percent)]) },
+    { side: 'left', y: 1190, anchor: [500, 1032], label: t.drivetrain.rearAxle + est, ...lines([num(s['xdrive.rearPercent'], 0, t.units.percent)]) },
+    { side: 'right', y: 440, anchor: [612, 420], label: t.drivetrain.gearbox, ...lines([{ ok: gear.ok, text: gear.ok ? gear.text : `— ${t.quality[gear.quality]}`, q: gear.quality }]) },
+    ...(diffState.quality === 'unavailable' ? [] : [{ side: 'right', y: 1170, anchor: [A.rearDiff[0] + DIFF_R, A.rearDiff[1] + 14], label: t.drivetrain.rearDiff, ...diff }]),
   ] as const;
   const leftX = box.x + 6;
   const rightX = box.x + box.w - 6;
@@ -562,13 +526,14 @@ function drawAnnotations(cv: Surface, s: SignalMap, box: StageBox, sc: number, o
     const capsSpacing = width(cv, c.label.toUpperCase(), 12, { spacing: 1.6 }) <= 184 ? 1.6 : 0.4;
     text(cv, c.label.toUpperCase(), left ? leftX : rightX, cy - 8, 12, C.dim, { spacing: capsSpacing, align: left ? 'left' : 'right', maxW: 184 });
     c.lines.forEach((ln, i) => {
-      text(cv, ln, left ? leftX : rightX, cy + 18 + i * 24, 15, c.ok ? C.text : C.warn, { align: left ? 'left' : 'right', maxW: 184, ellipsis: false });
+      text(cv, ln, left ? leftX : rightX, cy + 18 + i * 24, c.ok ? 20 : 15, c.ok ? C.text : C.warn, { font: c.ok ? numFont(ln) : 'label', align: left ? 'left' : 'right', maxW: 184, ellipsis: false });
     });
   }
+  // Колёса: подпись и состояние — «буксует N %» (янтарь), «тормоз» (красный), оба — красным «тормоз · N %».
   for (const w of WHEELS) {
     const tyre = TYRE[w];
-    const x = LEFT(w) ? X(Math.min(tyre.x, 140) - 34) : X(Math.max(tyre.x + tyre.w, 982) + 34);
-    const y = Y(tyre.y + tyre.h / 2) + 6;
+    const x = LEFT(w) ? X(Math.min(tyre.x, 140) - 50) : X(Math.max(tyre.x + tyre.w, 982) + 50);
+    const y = Y(tyre.y + tyre.h / 2) - 4;
     const ruW = width(cv, t.wheels[w].short, 16);
     const codeW = width(cv, t.wheels[w].code, 11);
     if (LEFT(w)) {
@@ -578,8 +543,35 @@ function drawAnnotations(cv: Surface, s: SignalMap, box: StageBox, sc: number, o
       text(cv, t.wheels[w].short, x, y, 16, C.text);
       text(cv, t.wheels[w].code, x + ruW + 6, y, 11, C.dim, { attach: true });
     }
+    const st = wheelStatus(s, w);
+    if (st) {
+      const maxW = LEFT(w) ? x - leftX : rightX - x;
+      text(cv, st.text, x, y + 24, 14, st.color, { align: LEFT(w) ? 'right' : 'left', maxW });
+    }
   }
-  // Цветовой легенды (момент / буксование / торможение) нет: значения подписаны выносками. Остаётся пояснение
-  // к длине пружин стоек — это не цвет, а геометрия.
-  text(cv, t.drivetrain.legendTravel, box.x + 6, box.y + box.h + 22, 12, C.dim, { maxW: box.w - 12 });
+  // Легенда цветов шин.
+  const ly = box.y + box.h + 22;
+  let lx = box.x + 6;
+  const item = (color: string, label: string, outline = false) => {
+    if (outline) cv.strokeRoundRect(lx, ly - 11, 18, 12, 3, 2, color);
+    else cv.roundRect(lx, ly - 11, 18, 12, 3, color);
+    lx += 26;
+    lx += text(cv, label, lx, ly, 12, C.dim, { maxW: box.x + box.w - lx }) + 22;
+  };
+  item(C.warn, n.legendSlip);
+  item(C.red, n.legendBrake);
+  item(C.red, n.legendBoth, true);
+}
+
+/** Состояние колеса для подписи на схеме; null — колесо в норме или данных нет. */
+export function wheelStatus(s: SignalMap, w: Wheel): { text: string; color: string } | null {
+  const n = T.native.offroad;
+  const slip = usableNumber(s[`wheelSlip.${w}`]);
+  const brake = usableValue(s[`brakeIntervention.${w}`]) === true;
+  const slipping = slip !== null && slip >= SLIP_VISIBLE_PCT;
+  const pct = slip === null ? '' : `${formatNumber(slip, 0)} ${T.units.percent}`;
+  if (brake && slipping) return { text: `${n.braking} · ${pct}`, color: C.red };
+  if (brake) return { text: n.braking, color: C.red };
+  if (slipping) return { text: `${n.slipping} ${pct}`, color: C.warn };
+  return null;
 }

@@ -2,9 +2,9 @@
 // (render/layout.ts) × TEX_SCALE, чтобы текстура совпадала с размером на экране 1920 × 720.
 
 import { C } from '../render/palette';
-import { CAMERA_MAIN, DIAL_R, TEX_SCALE, TOPDOWN_H_SUSPENSION, TOPDOWN_H_SYSTEMS, XRAY_H_TERRAIN } from '../render/layout';
+import { CAMERA_MAIN, DIAL_R, TEX_SCALE, XRAY_H_TERRAIN } from '../render/layout';
 
-export type AssetKey = 'xray' | 'topdownLarge' | 'topdownSmall' | 'pitchSprite' | 'rollSprite' | 'cameraFront' | 'cameraLeft' | 'cameraRight';
+export type AssetKey = 'xray' | 'pitchSprite' | 'rollSprite' | 'cameraFront' | 'cameraLeft' | 'cameraRight';
 
 export interface AssetSpec {
   readonly key: AssetKey;
@@ -24,8 +24,6 @@ export const DIAL_K = DIAL_R / 148;
 
 const fit = (srcW: number, srcH: number, h: number) => ({ w: Math.round((h * srcW) / srcH), h });
 const xray = fit(1122, 1402, Math.round(XRAY_H_TERRAIN * TEX_SCALE));
-const topL = fit(887, 1774, Math.round(TOPDOWN_H_SUSPENSION * TEX_SCALE));
-const topS = fit(887, 1774, Math.round(TOPDOWN_H_SYSTEMS * TEX_SCALE));
 // Спрайты в пропорциях PNG, ширина как в AttitudeDial (195 и 164 единиц из 148).
 const pitchW = Math.round(195 * DIAL_K * TEX_SCALE);
 const rollW = Math.round(164 * DIAL_K * TEX_SCALE);
@@ -36,8 +34,6 @@ const cam = { w: camW, h: Math.round((camW * 941) / 1672) };
 
 export const ASSETS: readonly AssetSpec[] = [
   { key: 'xray', file: 'xray-drivetrain.png', srcW: 1122, srcH: 1402, ...xray, flattenOn: C.bg },
-  { key: 'topdownLarge', file: 'topdown-schematic-v2.png', srcW: 887, srcH: 1774, ...topL, flattenOn: C.bg },
-  { key: 'topdownSmall', file: 'topdown-schematic-v2.png', srcW: 887, srcH: 1774, ...topS, flattenOn: C.panel },
   { key: 'pitchSprite', file: 'pitch-side-v2.png', srcW: 2172, srcH: 724, w: pitchW, h: Math.round((pitchW * 724) / 2172), flattenOn: null },
   { key: 'rollSprite', file: 'roll-rear-v2.png', srcW: 1448, srcH: 1086, w: rollW, h: Math.round((rollW * 1086) / 1448), flattenOn: null },
   { key: 'cameraFront', file: 'camera-front-demo.png', srcW: 1672, srcH: 941, ...cam, flattenOn: C.bg },
@@ -57,8 +53,6 @@ export interface AssetsModule {
  */
 export const IMAGE_ID = {
   xray: 0x584f5001,
-  topdownLarge: 0x584f5002,
-  topdownSmall: 0x584f5003,
   dialPitch: 0x584f5010,
   dialRoll: 0x584f5011,
   cameraFront: 0x584f5020,
