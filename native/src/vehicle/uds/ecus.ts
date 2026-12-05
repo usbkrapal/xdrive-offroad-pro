@@ -186,8 +186,8 @@ function ghas(schema: RecordSchema, periodMs: number, value: string, id: ExtraId
 // состояния функций: квалификаторы не описаны — только кандидаты (records.ts FUNCTION_STATUS_QUALIFIERS_KNOWN)
 // 0.2.0: известный код состояния показывается как ОЦЕНКА (statusCandidate), квалификаторы — сырыми в диагностике.
 const fn = (schema: RecordSchema, id: ExtraId): RecordSpec => ({ schema, periodMs: 1000, staleMs: 5000, outputs: [{ value: FUNCTION_STATUS_QUALIFIERS_KNOWN ? 'status' : 'statusCandidate', target: extra(id) }] });
-// Периоды — по бюджету последовательной шины (≈ 3 запроса/с при ответе 80 мс; uds.test «расписание»): показываемые
-// величины 1 раз в 1…5 с, срок свежести — 3 периода.
+// 0.2.1: цель для колёс, тормоза и наклона — 5 раз в секунду (200 мс); записи IB читаются одним групповым запросом,
+// при нехватке канала периоды растягиваются пропорционально (reader.ts budget()).
 const wheelSpeeds = (): RecordSpec => ({
   schema: DSC_WHEEL_SPEED,
   periodMs: 200,
@@ -201,7 +201,7 @@ const IB_RECORDS: readonly RecordSpec[] = [
   wheelSpeeds(),
   {
     schema: IB_PRESSURE,
-    periodMs: 250,
+    periodMs: 200,
     staleMs: 3000,
     outputs: [
       { value: 'tmcBar', target: extra('brakePressure.tmc') },
@@ -244,7 +244,7 @@ export const ECUS: readonly EcuSpec[] = [
     // момент к передней оси как измерение не показывается (LMV_QUALIFIER_VALID пуст); кандидат — только вход оценки ниже.
     identities: { '0F2180': 'LMV_G11 — sgbd_index @4be3e52, DB32 по EdiabasX rev 3.002' },
     // 0.2.0: кандидат (без проверки квалификатора) — вход ОЦЕНКИ доли передней оси (vehicle/estimate.ts), не измерение.
-    records: [{ schema: LMV_MOMENT, periodMs: 500, staleMs: 3000, outputs: [
+    records: [{ schema: LMV_MOMENT, periodMs: 1000, staleMs: 3000, outputs: [
       { value: 'frontTorqueNm', target: sig('xdrive.frontTorqueNm') },
       { value: 'frontTorqueCandidateNm', target: extra('lmv.frontNm') },
     ] }],
@@ -290,7 +290,7 @@ export const ECUS: readonly EcuSpec[] = [
       { schema: VDP_OFFSET_STATE, periodMs: 30000, staleMs: 120000, outputs: [] },
       {
         schema: VDP_HEIGHTS,
-        periodMs: 500,
+        periodMs: 1000,
         staleMs: 3000,
         outputs: WHEEL_KEYS.map((w) => ({ value: `heightMm.${w}`, target: extra(`rideHeightSensor.${w}` as ExtraId) })),
         gate: (value, others) => {
@@ -354,7 +354,7 @@ export const ECUS: readonly EcuSpec[] = [
     // наклона (vehicle/estimate.ts: вектор тяжести с поправкой на разгон и поворот, нуль — калибровкой на ровном месте).
     identities: { '0F2040': 'ACSM5 — EdiabasX rev 4.000, 30 байт G07' },
     records: [{ schema: ACSM_IMU_RAW, periodMs: 30000, staleMs: 120000, outputs: [], diagnosticOnly: true }],
-    variants: { '0F2040': [{ schema: ACSM5_IMU, periodMs: 250, staleMs: 1500, outputs: (['accX', 'accY', 'accZ'] as const).map((k) => ({ value: k, target: extra(`imu.${k}` as ExtraId) })) }] },
+    variants: { '0F2040': [{ schema: ACSM5_IMU, periodMs: 200, staleMs: 1500, outputs: (['accX', 'accY', 'accZ'] as const).map((k) => ({ value: k, target: extra(`imu.${k}` as ExtraId) })) }] },
   },
 ];
 

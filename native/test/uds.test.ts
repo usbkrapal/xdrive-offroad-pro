@@ -11,7 +11,7 @@ import { createSession, ingestSample } from '../../src/domain/session';
 import { WHEELS } from '../../src/domain/types';
 import { diagnosticsLines, udsLines } from '../src/render/diagnostics';
 import { ECUS, recordsFor, type EcuSpec } from '../src/vehicle/uds/ecus';
-import { GAP_MS, UdsReader, type UdsOutput } from '../src/vehicle/uds/reader';
+import { GAP_MS, UdsReader, type PollingView, type UdsOutput } from '../src/vehicle/uds/reader';
 import {
   decodeExact,
   ACSM_IMU_RAW,
@@ -37,7 +37,7 @@ import {
   VDP_HEIGHTS,
   VDP_LEVEL,
 } from '../src/vehicle/uds/records';
-import { allowedRead, parseEvent, READ_ALLOWLIST, ReadOnlyTasu, TASU_IFACE, type ReadResult, type TasuSignals } from '../src/vehicle/uds/tasu';
+import { allowedRead, MAX_DIDS_PER_READ, parseEvent, READ_ALLOWLIST, ReadOnlyTasu, TASU_IFACE, type ReadResult, type TasuSignals } from '../src/vehicle/uds/tasu';
 import { FakeTransport, flush } from './helpers';
 
 const be16 = (v: number) => [(v >> 8) & 0xff, v & 0xff];
@@ -122,6 +122,9 @@ describe('UDS: схемы записей (точная длина, смещен�
   });
 });
 
+/** Ответ ACSM5 4101 «машина стоит ровно»: ax = ay = 0, az = 9,8 м/с², вращения 0; квалификаторы 2. */
+const ACSM_LEVEL: readonly number[] = [2050, 2050, 1536, 32800, 2050, 32768].flatMap((raw) => [(raw >>> 24) & 255, (raw >>> 16) & 255, (raw >>> 8) & 255, raw & 255, 2]);
+
 /* ---------------- фальшивый InternalTasu ---------------- */
 
 interface Call {
@@ -132,7 +135,8 @@ type Responder = (ecu: number, did: number) => (readonly number[] | 'none' | { n
 
 const frame = (ecu: number, uds: readonly number[]) => ({ errorCode: 'NO_ERROR', udsResponse: [0, 0, 0, 0, 0, 0, ecu, 0xf2, 0, ...uds] });
 
-function fakeTasu(respond: Responder, opts: { verdicts?: string[]; available?: boolean } = {}) {
+/** multi: блок отвечает на несколько DID в одном 0x22 ('ok', по умолчанию) или отвергает такой запрос NRC 13. */
+function fakeTasu(respond: Responder, opts: { verdicts?: string[]; available?: boolean; multi?: 'ok' | 'nrc' } = {}) {
   const calls: Call[] = [];
   let emit: ((v: unknown) => void) | null = null;
   let avail: ((a: boolean) => void) | null = null;
@@ -150,6 +154,15 @@ function fakeTasu(respond: Responder, opts: { verdicts?: string[]; available?: b
         const sid = params.serviceID as number;
         const did = sid === 0x01 ? d[0] : (d[0] << 8) | d[1];
         setTimeout(() => {
+          if (sid === 0x22 && d.length > 2) {
+            if (opts.multi === 'nrc') return emit!(frame(ecu, [0x7f, sid, 0x13]));
+            const body: number[] = [];
+            for (let i = 0; i < d.length; i += 2) {
+              const r = respond(ecu, (d[i] << 8) | d[i + 1]).find((x) => Array.isArray(x)) as number[] | undefined;
+              if (r) body.push(d[i], d[i + 1], ...r);
+            }
+            return emit!(frame(ecu, body.length ? [0x62, ...body] : [0x7f, sid, 0x31]));
+          }
           for (const r of respond(ecu, did)) {
             if (r === 'none') continue;
             if (r === 'pending') emit!(frame(ecu, [0x7f, sid, 0x78]));
@@ -192,16 +205,49 @@ describe('UDS: узкий транспорт чтения', () => {
     assert.equal(allowedRead(0x29, 0xdbe4), true);
   });
 
-  it('строго по одному: второй запрос уходит только после ответа на первый', async () => {
+  it('к одному блоку — строго по одному; к разным — запросы могут идти одновременно', async () => {
     const f = fakeTasu(() => [[1]]);
     const t = await new ReadOnlyTasu(f.signals, FAST).init();
     const a = t.read(0x18, 0xf150);
-    const b = t.read(0x29, 0xf150);
+    const b = t.read(0x18, 0x6000);
+    const c = t.read(0x29, 0xf150);
     await flush();
+    assert.equal(f.calls.length, 2, 'второй к 0x18 ждёт, к 0x29 ушёл сразу');
+    assert.deepEqual(f.calls.map((x) => x.params.targetAddress), [0x18, 0x29]);
+    assert.deepEqual(await a, { kind: 'ok', payload: [1] });
+    assert.deepEqual(await c, { kind: 'ok', payload: [1] });
+    assert.deepEqual(await b, { kind: 'ok', payload: [1] });
+    assert.equal(f.calls.length, 3);
+    assert.equal(t.stats.maxInFlight, 2);
+    assert.equal(t.concurrent, true);
+  });
+
+  it('несколько DID одним 0x22: запрос, ответ целиком после 0x62; только разрешённые, без F150, не больше MAX_DIDS_PER_READ', async () => {
+    const f = fakeTasu((_e, did) => (did === 0xdbe4 ? [[1, 2]] : did === 0xdb29 ? [[3, 4, 5, 6]] : [{ nrc: 0x31 }]));
+    const t = await new ReadOnlyTasu(f.signals, FAST).init();
+    assert.deepEqual(await t.readMany(0x29, [0xdbe4, 0xdb29]), { kind: 'ok', payload: [0xdb, 0xe4, 1, 2, 0xdb, 0x29, 3, 4, 5, 6] });
+    const p = f.calls[0].params;
+    assert.deepEqual([p.serviceID, p.udsDataLength, Array.from(p.udsData as Buffer)], [0x22, 4, [0xdb, 0xe4, 0xdb, 0x29]]);
+    await assert.rejects(() => t.readMany(0x29, [0xdbe4, 0x1234]), /not allowed/);
+    await assert.rejects(() => t.readMany(0x29, [0xdbe4, 0xf150]), /not allowed/);
+    await assert.rejects(() => t.readMany(0x29, Array(MAX_DIDS_PER_READ + 1).fill(0xdbe4)), /not allowed/);
     assert.equal(f.calls.length, 1);
-    await a;
-    await b;
-    assert.equal(f.calls.length, 2);
+    const g = fakeTasu(() => [[1]], { multi: 'nrc' });
+    const u = await new ReadOnlyTasu(g.signals, FAST).init();
+    assert.deepEqual(await u.readMany(0x29, [0xdbe4, 0xdb29]), { kind: 'nrc', nrc: 0x13 });
+  });
+
+  it('«занят» при параллельном запросе — отказ с пометкой busy, без повтора', async () => {
+    const f = fakeTasu(() => [[1]], { verdicts: ['NO_ERROR', 'APP_REQUEST_TEMPORARILY_NOT_ACCEPTED'] });
+    const t = await new ReadOnlyTasu(f.signals, { ...FAST, replyTimeoutMs: 1000, hardTimeoutMs: 2000 }).init();
+    const a = t.read(0x18, 0xf150);
+    const b = t.read(0x29, 0xf150);
+    const rb = await b;
+    assert.equal(rb.kind, 'refused');
+    assert.equal(rb.kind === 'refused' && rb.busy, true);
+    assert.deepEqual(await a, { kind: 'ok', payload: [1] });
+    assert.equal(f.calls.length, 2, 'без повтора');
+    assert.equal(t.stats.busyParallel, 1);
   });
 
   it('NRC, «ответ задерживается» → ответ, нет ответа (в пределах), чужие кадры игнорируются', async () => {
@@ -357,7 +403,7 @@ describe('UDS: идентификация и планировщик', () => {
     const eps = d.find((e) => e.key === 'EPS')!;
     assert.equal(eps.state, 'failed', 'не ответил на F150');
     assert.match(String(eps.reason), /нет ответа/);
-    const lines = udsLines(0, { available: true, error: null, visible: true, stats: { requests: 1, ok: 1, nrc: 0, timeouts: 0, refused: 0, busyRetries: 0, lastError: null }, ecus: d, extraReasons: {} });
+    const lines = udsLines(0, { available: true, error: null, visible: true, stats: { requests: 1, ok: 1, nrc: 0, timeouts: 0, refused: 0, busyRetries: 0, busyParallel: 0, maxInFlight: 1, lastError: null }, ecus: d, extraReasons: {} });
     assert.ok(lines.some((l) => l.label === '      кандидат (вариант не подтверждён)'));
     assert.ok(lines.some((l) => l.value.includes('F150 0F25D0')));
   });
@@ -705,9 +751,10 @@ describe('UDS: записи по варианту и ответ «нет отв�
     };
   }
   const reqs = (f: ReturnType<typeof fakeTasu>, ecu: number) =>
-    f.calls.filter((c) => c.params.targetAddress === ecu).map((c) => {
+    f.calls.filter((c) => c.params.targetAddress === ecu).flatMap((c) => {
       const d = Array.from(c.params.udsData as Buffer);
-      return ((d[0] << 8) | d[1]).toString(16);
+      // групповой запрос — все DID по порядку
+      return d.length === 1 ? [d[0].toString(16)] : Array.from({ length: d.length >> 1 }, (_, i) => ((d[2 * i] << 8) | d[2 * i + 1]).toString(16));
     });
 
   it('G07 GSD_F90: ответы из журнала разбираются по своему варианту, старые запросы GHAS10 не посылаются', async () => {
@@ -776,7 +823,11 @@ describe('UDS: записи по варианту и ответ «нет отв�
 
 describe('UDS: расписание на последовательной шине (G07, виртуальное время)', () => {
   /** Ответы G07: опознаны DSC IB_G05, EGS GSZFB1, EPS, LMV, VDP, BDC; GHAS и ACSM молчат (не отвечают вообще). */
-  function g07Bus(opts: { latencyMs: number; silentDid?: string; refusedDid?: string; malformedDid?: string }) {
+  /**
+   * multi — блоки отвечают на несколько DID в одном запросе (каждый лишний DID + perDidMs к ответу);
+   * acsm — ACSM5 опознан и отвечает (иначе молчит); view — открытая вкладка.
+   */
+  function g07Bus(opts: { latencyMs: number; silentDid?: string; refusedDid?: string; malformedDid?: string; multi?: boolean; perDidMs?: number; acsm?: boolean; view?: PollingView; concurrent?: boolean }) {
     const ID: Record<number, number[]> = {
       0x29: [0x0f, 0x25, 0x00],
       0x18: [0x0f, 0x21, 0xd0],
@@ -785,6 +836,7 @@ describe('UDS: расписание на последовательной шин
       0x76: [0x0f, 0x1f, 0x50],
       0x40: [0x0f, 0x26, 0x80],
     };
+    if (opts.acsm) ID[0x01] = [0x0f, 0x20, 0x40];
     const wheels = [...be16(1500), ...be16(1510), ...be16(1490), ...be16(1505), ...be16(1500), 1, 1, 1, 1, 1, 100, 100, 100, 100];
     const data: Record<string, readonly number[]> = {
       '29:dbe4': wheels,
@@ -802,10 +854,23 @@ describe('UDS: расписание на последовательной шин
       '76:d8ec': be16(8),
       '40:e468': [0x04],
       '40:d54d': [...be16(0), ...be16(0), 1, 22, ...be16(-10 & 0xffff), ...be16(0), ...be16(0), ...be16(0)],
+      ...(opts.acsm ? { '1:4101': ACSM_LEVEL } : {}),
     };
     let now = 0;
     const port = {
       available: true,
+      ...(opts.multi ? {
+        readMany: async (ecu: number, dids: readonly number[]): Promise<ReadResult> => {
+          const body: number[] = [];
+          for (const did of dids) {
+            const v = data[`${ecu.toString(16)}:${did.toString(16)}`];
+            if (v) body.push(did >> 8, did & 255, ...v);
+          }
+          if (!body.length) return (now += 1500), { kind: 'timeout' };
+          now += opts.latencyMs + (dids.length - 1) * (opts.perDidMs ?? 10);
+          return { kind: 'ok', payload: body };
+        },
+      } : {}),
       close: () => undefined,
       read: async (ecu: number, did: number): Promise<ReadResult> => {
         const k = `${ecu.toString(16)}:${did.toString(16)}`;
@@ -822,7 +887,41 @@ describe('UDS: расписание на последовательной шин
       },
     };
     const out: UdsOutput[] = [];
+    if (opts.concurrent) {
+      // Параллельный опрос в виртуальном времени: настоящий цикл run() читателя; ответ блока приходит через то же
+      // время, что у последовательной модели, запросы к разным блокам идут одновременно.
+      const timers: { at: number; fn: () => void }[] = [];
+      const later = <T,>(ms: number, v: T) => new Promise<T>((res) => timers.push({ at: now + ms, fn: () => res(v) }));
+      const timed = (call: () => Promise<ReadResult>): Promise<ReadResult> => {
+        const t0 = now;
+        const p = call(); // тело выполняется сразу и сдвигает now на время ответа — возвращаем, ответ — по таймеру
+        const d = now - t0;
+        now = t0;
+        return p.then((res) => later(d, res));
+      };
+      const vport = {
+        available: true, concurrent: true, close: () => undefined,
+        read: (ecu: number, did: number) => timed(() => port.read(ecu, did)),
+        ...(port.readMany ? { readMany: (ecu: number, dids: readonly number[]) => timed(() => port.readMany!(ecu, dids)) } : {}),
+      };
+      const r = new UdsReader(vport, () => now, (o) => out.push(o), (ms) => later(ms, undefined));
+      if (opts.view) r.setView(opts.view);
+      r.setVisible(true);
+      r.start();
+      const run = async (untilMs: number) => {
+        while (now < untilMs) {
+          await new Promise((res) => setImmediate(res));
+          timers.sort((a, b) => a.at - b.at);
+          const t = timers.shift();
+          if (!t) { now += 5; continue; }
+          now = Math.max(now, t.at);
+          t.fn();
+        }
+      };
+      return { r, out, run, now: () => now };
+    }
     const r = new UdsReader(port, () => now, (o) => out.push(o));
+    if (opts.view) r.setView(opts.view);
     (r as unknown as { running: boolean }).running = true;
     const run = async (untilMs: number) => {
       while (now < untilMs) {
@@ -947,6 +1046,132 @@ describe('UDS: расписание на последовательной шин
     assert.ok(r.bus().floorMs > 3000);
   });
 
+  for (const latencyMs of [80, 150, 250]) {
+    it(`0.2.1, вкладка «Бездорожье», групповое чтение, ответ ${latencyMs} мс: колёса/тормоз/DSC/наклон — чаще, всё свежее`, async () => {
+      const serial = g07Bus({ latencyMs, acsm: true });
+      const fast = g07Bus({ latencyMs, acsm: true, multi: true, view: 'offroad' });
+      const par = g07Bus({ latencyMs, acsm: true, multi: true, view: 'offroad', concurrent: true });
+      await serial.run(120000);
+      await fast.run(120000);
+      await par.run(120000);
+      const rows = ['wheelSpeed.FL', 'brakePressure.system', 'imu.accX', 'dsc.fdr', 'hdc.available', 'rideHeightSensor.FL', 'lmv.frontNm', 'driveMode'];
+      const med = (b: ReturnType<typeof g07Bus>, id: string) => intervals(b.out, id, 20000).median;
+      console.log(`latency ${latencyMs}: median ms (0.2.0-like → 0.2.1 serial → 0.2.1 parallel) ${rows.map((id) => `${id} ${med(serial, id)}→${med(fast, id)}→${med(par, id)}`).join('; ')}; bus ${JSON.stringify(fast.r.bus())} / ${JSON.stringify(par.r.bus())}`);
+      for (const b of [fast, par])
+        for (const id of rows) {
+          const w = worst(b.out, id, 20000);
+          assert.ok(w.n >= 5 && w.ratio <= 1, `${id}: ${w.n} значений, промежуток ${w.ratio.toFixed(2)} × срок свежести`);
+        }
+      const wheel = med(fast, 'wheelSpeed.FL');
+      assert.ok(wheel <= med(serial, 'wheelSpeed.FL') * 0.75, 'колёса заметно чаще');
+      // DSC/HDC приходят в той же группе, что и колёса
+      assert.ok(med(fast, 'dsc.fdr') <= wheel * 1.1 && med(fast, 'hdc.available') <= wheel * 1.1, 'DSC/HDC — с частотой колёс');
+      assert.ok(med(par, 'wheelSpeed.FL') <= wheel && med(par, 'imu.accX') <= med(fast, 'imu.accX'), 'параллельно не медленнее');
+      if (latencyMs <= 80) assert.ok(med(par, 'wheelSpeed.FL') <= 260 && med(par, 'imu.accX') <= 260, 'при 80 мс параллельно — около 5 Гц');
+      assert.equal(par.r.bus().parallel, 'on');
+      const ib = fast.r.diagnostics().find((e) => e.key === 'DSC')!;
+      assert.equal(ib.group, 6);
+      assert.ok(ib.records.find((x) => x.did === 'DC6E')!.grouped > 10, 'состояния DSC — попутно с колёсами');
+      // вне вкладки — редко
+      const egs = fast.r.diagnostics().find((e) => e.key === 'EGS')!.records[0];
+      assert.ok(egs.periodMs >= 8000, `температура АКПП вне вкладки: ${egs.periodMs}`);
+    });
+  }
+
+  it('блок не умеет несколько DID (NRC 13): переход на одиночные запросы, значения идут', async () => {
+    const f = fakeTasu((_ecu, did) => (did === 0xf150 ? [[0x0f, 0x25, 0x00]] : did === 0xdbe4 ? [[...be16(1500), ...be16(1510), ...be16(1490), ...be16(1505), ...be16(1500), 1, 1, 1, 1, 1, 100, 100, 100, 100]] : did === 0xdb29 ? [[...be16(2), ...be16(0)]] : [[1, 0, 0]]), { multi: 'nrc' });
+    const t = await new ReadOnlyTasu(f.signals, FAST).init();
+    let now = 0;
+    const out: UdsOutput[] = [];
+    const r = new UdsReader(t, () => now, (o) => out.push(o), undefined, { specs: ECUS.filter((e) => e.key === 'DSC') });
+    (r as unknown as { running: boolean }).running = true;
+    for (let i = 0; i < 40; i++) {
+      await r.step();
+      now += 50;
+    }
+    const d = r.diagnostics()[0];
+    assert.equal(d.group, 1);
+    assert.match(String(d.groupNote), /NRC 13/);
+    assert.equal(out.filter((o) => o.target.id === 'wheelSpeed.FL' && o.value === 15).length > 3, true);
+    const multi = f.calls.filter((c) => (c.params.udsData as Buffer).length > 2).length;
+    assert.ok(multi <= 3, `групповых попыток ${multi}`);
+  });
+
+  it('группа: неразборчивый ответ — группа меньше; DID, которого нет в ответе, — дальше по одному', async () => {
+    const wheels = [...be16(1500), ...be16(1510), ...be16(1490), ...be16(1505), ...be16(1500), 1, 1, 1, 1, 1, 100, 100, 100, 100];
+    let mode: 'omit' | 'garbage' = 'omit';
+    let now = 0;
+    const port = {
+      available: true, close: () => undefined,
+      read: async (_e: number, did: number): Promise<ReadResult> => (now += 50, did === 0xf150 ? { kind: 'ok', payload: [0x0f, 0x25, 0x00] } : did === 0xdbe4 ? { kind: 'ok', payload: wheels } : did === 0xdb29 ? { kind: 'ok', payload: [...be16(2), ...be16(0)] } : { kind: 'ok', payload: [1, 0, 0] }),
+      readMany: async (_e: number, dids: readonly number[]): Promise<ReadResult> => {
+        now += 60;
+        if (mode === 'garbage') return { kind: 'ok', payload: [0xdb, 0xe4, 1, 2, 3] };
+        // DC70 (HDC) блок в группе не отдаёт
+        const body: number[] = [];
+        for (const did of dids) if (did !== 0xdc70) body.push(did >> 8, did & 255, ...(did === 0xdbe4 ? wheels : did === 0xdb29 ? [...be16(2), ...be16(0)] : [1, 0, 0]));
+        return { kind: 'ok', payload: body };
+      },
+    };
+    const out: UdsOutput[] = [];
+    const r = new UdsReader(port, () => now, (o) => out.push(o), undefined, { specs: ECUS.filter((e) => e.key === 'DSC') });
+    (r as unknown as { running: boolean }).running = true;
+    const go = async (n: number) => { for (let i = 0; i < n; i++) { await r.step(); now += 20; } };
+    await go(30);
+    assert.ok(out.some((o) => o.target.id === 'hdc.available' && o.value === 1), 'HDC пришёл одиночным запросом');
+    assert.equal(r.diagnostics()[0].group, 6);
+    mode = 'garbage';
+    const before = out.filter((o) => o.target.id === 'wheelSpeed.FL').length;
+    await go(40);
+    const d = r.diagnostics()[0];
+    assert.ok(d.group < 6 && /неразборчивый/.test(String(d.groupNote)), `группа ${d.group}: ${d.groupNote}`);
+    assert.ok(out.filter((o) => o.target.id === 'wheelSpeed.FL').length - before >= 5, 'колёса продолжают приходить одиночными запросами');
+  });
+
+  it('параллельно (два запроса к разным блокам): подтверждается; «занят» — навсегда последовательно', async () => {
+    const mk = (busyAfter: number | null) => {
+      let calls = 0;
+      let flying = 0;
+      let maxFlying = 0;
+      let clock = 0;
+      const port = {
+        available: true, concurrent: true, close: () => undefined,
+        read: async (ecu: number, did: number): Promise<ReadResult> => {
+          calls++;
+          if (busyAfter !== null && calls > busyAfter && flying > 0) return { kind: 'refused', detail: 'APP_REQUEST_TEMPORARILY_NOT_ACCEPTED', busy: true };
+          flying++;
+          maxFlying = Math.max(maxFlying, flying);
+          await new Promise((res) => setTimeout(res, 1));
+          flying--;
+          clock += 5;
+          if (did === 0xf150) return { kind: 'ok', payload: ecu === 0x01 ? [0x0f, 0x20, 0x40] : [0x0f, 0x1f, 0x50] };
+          if (did === 0x4101) return { kind: 'ok', payload: ACSM_LEVEL };
+          if (did === 0xdc05) return { kind: 'ok', payload: [...f32(0.01), ...f32(0.01), ...f32(0.01), ...f32(0.01)] };
+          if (did === 0xdc06) return { kind: 'ok', payload: Array(8).fill(0) };
+          if (did === 0xdc31) return { kind: 'ok', payload: [1, 1, 1, 1] };
+          return { kind: 'ok', payload: be16(8) };
+        },
+      };
+      const out: UdsOutput[] = [];
+      const r = new UdsReader(port, () => clock, (o) => out.push(o), () => new Promise((res) => setImmediate(res)), { specs: ECUS.filter((e) => e.key === 'ACSM' || e.key === 'VDP') });
+      r.setVisible(true);
+      return { r, out, max: () => maxFlying, advance: (ms: number) => (clock += ms) };
+    };
+    const ok = mk(null);
+    ok.r.start();
+    for (let i = 0; i < 4000 && ok.r.bus().parallel !== 'on'; i++) { ok.advance(40); await new Promise((res) => setTimeout(res, 1)); }
+    await ok.r.stop();
+    assert.equal(ok.max(), 2, 'два запроса в полёте');
+    assert.equal(ok.r.bus().parallel, 'on');
+    const busy = mk(6);
+    busy.r.start();
+    for (let i = 0; i < 200; i++) { busy.advance(40); await new Promise((res) => setTimeout(res, 1)); }
+    await busy.r.stop();
+    assert.equal(busy.r.bus().parallel, 'off');
+    assert.match(String(busy.r.bus().parallelNote), /занят/);
+    assert.ok(busy.out.filter((o) => o.target.id === 'imu.accZ' && o.value !== null).length > 10, 'после отката значения идут');
+  });
+
   it('молчащая запись опознанного блока (DB29) не забивает шину: отсрочка, колёса остаются свежими', async () => {
     const { out, run } = g07Bus({ latencyMs: 150, silentDid: '29:db29' });
     await run(180000);
@@ -962,20 +1187,20 @@ describe('OBD: только положение дросселя двигател
     const f = fakeTasu(() => ['none']);
     const t = await new ReadOnlyTasu(f.signals, { ...FAST, replyTimeoutMs: 1000, hardTimeoutMs: 3000 }).init();
     const a = t.readThrottle();
-    const b = t.read(0x18, 0x6000);
+    const b = t.read(0x12, 0xf411);
     await flush();
-    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls.length, 1, 'к тому же блоку — только после завершения дросселя');
     assert.deepEqual(Array.from(f.calls[0].params.udsData as Buffer), [0xf4, 0x11]);
     f.emit(frame(0x12, [0x7f, 0x22, 0x31])); await flush();
     assert.equal(f.calls.length, 2);
     const p = f.calls[1].params;
     assert.deepEqual([p.targetAddress, p.serviceID, p.subroutineID, p.udsDataLength, Array.from(p.udsData as Buffer)], [0x12, 1, 0, 1, [0x11]]);
     f.emit(frame(0x12, [0x41, 0x45, 128])); await flush();
-    assert.equal(f.calls.length, 2, 'чужой PID не завершает запрос и не запускает UDS');
+    assert.equal(f.calls.length, 2, 'чужой PID не завершает запрос и не запускает следующий');
     f.emit(frame(0x12, [0x41, 0x11, 128]));
     assert.deepEqual(await a, { kind: 'ok', payload: [128] }); await flush();
     assert.equal(f.calls.length, 3);
-    f.emit(frame(0x18, [0x62, 0x60, 0, 0x5a]));
+    f.emit(frame(0x12, [0x62, 0xf4, 0x11, 0x5a]));
     assert.deepEqual(await b, { kind: 'ok', payload: [0x5a] });
     assert.equal(t.throttleSource, 'OBD DME 01/11');
     const again = t.readThrottle(); await flush();

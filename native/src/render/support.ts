@@ -5,7 +5,7 @@
 // полный лист диагностики (render/diagnostics.ts).
 
 import type { ModelDiagnostics } from '../model/model';
-import type { DiagLine } from './diagnostics';
+import { busText, type DiagLine } from './diagnostics';
 
 export const SUPPORT_TAPS = 5;
 export const SUPPORT_WINDOW_MS = 3000;
@@ -41,12 +41,15 @@ export function udsSupportLines(d: ModelDiagnostics | null): DiagLine[] {
   if (!u) return [...out, { label: 'нет', value: 'демо или транспорта TASU нет', tone: 'warn' }];
   const s = u.stats;
   out.push({ label: 'TASU', value: `${u.available ? 'есть' : `нет${u.error ? ` · ${clip(u.error, 40)}` : ''}`} · запросов ${s.requests} · ok ${s.ok} · NRC ${s.nrc} · нет ответа ${s.timeouts}`, tone: u.available ? 'dim' : 'warn' });
+  if (u.bus) out.push({ label: 'Канал', value: clip(busText(u.bus, s.maxInFlight, s.busyParallel)), tone: u.bus.parallel === 'off' && u.bus.parallelNote && /занят|нет ответа/.test(u.bus.parallelNote) ? 'warn' : 'dim' });
   for (const e of u.ecus) {
-    out.push({ label: `${e.key} ${e.addr}`, value: clip(`${e.state}${e.identity ? ` · F150 ${e.identity}` : ''}${e.reason ? ` · ${e.reason}` : ''}`), tone: e.state === 'accepted' ? 'ok' : 'warn' });
+    const group = e.state === 'accepted' && e.group !== undefined ? ` · группа ${e.group} DID${e.groupNote ? ` (${e.groupNote})` : ''}` : '';
+    out.push({ label: `${e.key} ${e.addr}`, value: clip(`${e.state}${e.identity ? ` · F150 ${e.identity}` : ''}${group}${e.reason ? ` · ${e.reason}` : ''}`), tone: e.state === 'accepted' ? 'ok' : 'warn' });
     for (const r of e.records) {
       if (!r.ok && !r.failed) continue;
       const iv = r.intervalMs === null ? '' : ` · шаг ${Math.round(r.intervalMs)}/${Math.round(r.maxIntervalMs)} мс`;
-      out.push({ label: `   ${r.did}`, value: clip(`ok ${r.ok} · ошибок ${r.failed} · период ${r.periodMs}${iv}${r.lastRaw ? ` · ${r.lastRaw}` : ''}${r.lastError ? ` · ${r.lastError}` : ''}`), tone: r.lastError ? 'warn' : 'dim' });
+      const grouped = r.grouped ? ` · в группе ${r.grouped}` : '';
+      out.push({ label: `   ${r.did}`, value: clip(`ok ${r.ok}${grouped} · ошибок ${r.failed} · период ${r.periodMs}${iv}${r.lastRaw ? ` · ${r.lastRaw}` : ''}${r.lastError ? ` · ${r.lastError}` : ''}`), tone: r.lastError ? 'warn' : 'dim' });
     }
   }
   return out;

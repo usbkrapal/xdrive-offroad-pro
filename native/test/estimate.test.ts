@@ -187,3 +187,39 @@ describe('оценки: подвеска, момент, ассистенты', (
     assert.equal(e2.status().calibration, null);
   });
 });
+
+describe('0.2.1: свежесть оценок при паузах опроса', () => {
+  it('DSC/HDC — свежие до 10 с; наклон после паузы — последнее значение «устарело», а не «нет данных»', () => {
+    const e = new OffroadEstimator();
+    let t = 1000;
+    let s = e.apply(signals(t, { vehicleSpeedKmh: 0 }), extras(t, { ...tiltImu(5, 2), 'dsc.fdr': 1, 'hdc.available': 1 }), t);
+    for (let i = 0; i < 6; i++) {
+      t += 200;
+      s = e.apply(signals(t, { vehicleSpeedKmh: 0 }), extras(t, { ...tiltImu(5, 2), 'dsc.fdr': 1, 'hdc.available': 1 }), t);
+    }
+    assert.equal(s['dsc.status'].quality, 'valid');
+    const last = extras(t, { ...tiltImu(5, 2), 'dsc.fdr': 1, 'hdc.available': 1 });
+    // опрос стоит 6 с: значения величин те же (адаптер держит их пригодными по сроку записи)
+    const later = t + 6000;
+    s = e.apply(signals(later, { vehicleSpeedKmh: 0 }), last, later);
+    assert.equal(s['dsc.status'].quality, 'valid', 'DSC через 6 с — ещё не «устарело»');
+    assert.equal(s['dsc.status'].value, true);
+    assert.equal(s['hdc.status'].quality, 'valid');
+    assert.equal(s['attitude.pitchDeg'].quality, 'stale', 'наклон через 6 с — «устарело»');
+    assert.ok(Math.abs((s['attitude.pitchDeg'].value as number) - 5) < 0.2, 'последнее значение показано');
+    const gone = t + 16000;
+    s = e.apply(signals(gone, { vehicleSpeedKmh: 0 }), extras(gone), gone);
+    assert.equal(s['attitude.pitchDeg'].quality, 'unavailable', 'через 15 с без данных — «нет данных»');
+  });
+
+  it('колёса 3 с назад — буксование ещё пригодно (опрос растянут), 4 с — «устарело»', () => {
+    const e = new OffroadEstimator();
+    const wheels = { 'wheelSpeed.FL': 10, 'wheelSpeed.FR': 10, 'wheelSpeed.RL': 10, 'wheelSpeed.RR': 14 };
+    const sig = signals(1000, { vehicleSpeedKmh: 10, ...wheels });
+    let s = e.apply(sig, extras(1000), 4000);
+    assert.equal(s['wheelSlip.RR'].quality, 'valid');
+    assert.equal(s['wheelSlip.RR'].value, 40);
+    s = e.apply(sig, extras(1000), 5000);
+    assert.equal(s['wheelSlip.RR'].quality, 'stale');
+  });
+});

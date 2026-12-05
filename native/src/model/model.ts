@@ -13,7 +13,7 @@ import type { Log, WatchFn } from '../platform/kitTypes';
 import { logSummary, VehicleAdapter, type ExtraSignal, type VehicleDiagnostics, type VehicleStatus } from '../vehicle/adapter';
 import { sensorHeightDeltas, wheelDeltaMagnitude } from '../vehicle/derived';
 import { EXTRA_IDS, type ExtraId } from '../vehicle/uds/ecus';
-import { UdsReader, type EcuDiagnostics, type PollingView } from '../vehicle/uds/reader';
+import { UdsReader, type EcuDiagnostics, type PollingView, type UdsBus } from '../vehicle/uds/reader';
 import { ReadOnlyTasu, type TasuSignals, type TasuStats } from '../vehicle/uds/tasu';
 import { OffroadEstimator, type CalibResult, type CalibStore, type EstimateStatus } from '../vehicle/estimate';
 
@@ -43,6 +43,8 @@ export interface UdsDiagnosticsSnapshot {
   readonly stats: TasuStats;
   readonly ecus: readonly EcuDiagnostics[];
   readonly extraReasons: Readonly<Record<string, string>>;
+  /** Бюджет канала: стоимость запроса, растяжение периодов, параллельный опрос (0.2.1). */
+  readonly bus?: UdsBus;
 }
 export type ModelDiagnostics = VehicleDiagnostics & { readonly uds: UdsDiagnosticsSnapshot | null };
 
@@ -254,7 +256,7 @@ class VehicleSource implements Source {
     const at = this.now() - this.t0;
     const extraReasons: Record<string, string> = {};
     this.adapter.extras(at, extraReasons);
-    const uds = this.tasu && this.uds ? { available: this.tasu.available, error: this.tasu.error, visible: this.visible, stats: { ...this.tasu.stats }, ecus: this.uds.diagnostics(), extraReasons } : null;
+    const uds = this.tasu && this.uds ? { available: this.tasu.available, error: this.tasu.error, visible: this.visible, stats: { ...this.tasu.stats }, ecus: this.uds.diagnostics(), extraReasons, bus: this.uds.bus() } : null;
     return { ...this.adapter.diagnostics(at), uds };
   }
   /** Экран не виден — диагностическое чтение стоит (подписки SOME/IP не трогаются). */

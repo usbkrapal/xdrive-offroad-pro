@@ -8,6 +8,7 @@ import type { Surface, Theme } from '../platform/kitTypes';
 import type { FieldDiagnostics, GearboxOilState, GetterStats, InterfaceDiagnostics, VehicleDiagnostics } from '../vehicle/adapter';
 import { formatNumber } from '../format';
 import type { UdsDiagnosticsSnapshot } from '../model/model';
+import type { UdsBus } from '../vehicle/uds/reader';
 import { C } from './palette';
 import { text, wrapText } from './ui';
 
@@ -81,6 +82,13 @@ export const DIAG = {
   extraReasons: 'Причины (величины диагностического чтения)',
 } as const;
 
+/** Канал UDS: время запроса, растяжение периодов, параллельный опрос (0.2.1). */
+export function busText(b: UdsBus, maxInFlight: number, busyParallel: number): string {
+  const par = b.parallel === 'on' ? 'параллельно: да' : b.parallel === 'trial' ? `параллельно: проверка (${b.overlapped})` : `параллельно: нет${b.parallelNote ? ` — ${b.parallelNote}` : ''}`;
+  const slow = b.floorMs > 0 ? ` · пол ${b.floorMs} мс` : b.stretch > 1 ? ` · периоды ×${b.stretch}` : ' · периоды без растяжения';
+  return `${par} · запрос ≈${b.costMs} мс${slow} · в полёте до ${maxInFlight}${busyParallel ? ` · «занят» ${busyParallel}` : ''}`;
+}
+
 const shortIface = (s: string) => s.replace(/^de\.bmw\.(infotainment\.|infrastructure\.|powertrain\.|chassis\.)?/, '');
 const ageText = (at: number, last: number | null) => (last === null ? DIAG.never : DIAG.ago(formatNumber(Math.max(0, at - last) / 1000, 1)));
 const clip = (s: string) => (s.length > MAX_VALUE ? `${s.slice(0, MAX_VALUE - 1)}…` : s);
@@ -122,6 +130,7 @@ export function udsLines(at: number, u: UdsDiagnosticsSnapshot | null): DiagLine
   if (!u) return [...out, { label: DIAG.udsOff, value: '', tone: 'warn' }];
   out.push({ label: 'TASU', value: clip(u.available ? DIAG.udsStats(u.stats) : `${DIAG.unavailable}${u.error ? ` · ${u.error}` : ''}`), tone: u.available ? 'dim' : 'warn' });
   if (!u.visible) out.push({ label: DIAG.udsHidden, value: '', tone: 'dim' });
+  if (u.bus) out.push({ label: 'Канал', value: clip(busText(u.bus, u.stats.maxInFlight ?? 1, u.stats.busyParallel ?? 0)), tone: 'dim' });
   if (u.stats.lastError) out.push({ label: `   ${DIAG.errorPast}`, value: clip(u.stats.lastError), tone: 'dim' });
   for (const e of u.ecus) {
     const head = [DIAG.udsState[e.state] ?? e.state, e.identity ? `F150 ${e.identity}` : null, e.variant].filter(Boolean).join(' · ');

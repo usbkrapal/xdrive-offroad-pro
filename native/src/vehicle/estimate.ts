@@ -24,8 +24,12 @@ import type { ExtraId } from './uds/ecus';
 type Extras = Readonly<Record<ExtraId, ExtraSignal>>;
 
 const DEG = 180 / Math.PI;
-/** Отсчёт оценки считается свежим столько (опрос UDS последовательный: период до ~1 с при занятой шине). */
-export const EST_STALE_MS = 2500;
+/** Отсчёт оценки считается свежим столько (опрос UDS: период до ~1 с при занятом канале, плюс один тайм-аут). */
+export const EST_STALE_MS = 3500;
+/** Состояния, которые меняются редко (DSC/DTC/HDC): свежие дольше — не мигают «устарело» из-за паузы опроса. */
+export const STATE_STALE_MS = 10000;
+/** Последний наклон держится (с пометкой «устарело») столько, а не пропадает в «нет данных» при паузе опроса. */
+export const TILT_HOLD_MS = 15000;
 /** Тангаж/крен считаются только медленнее этой скорости (в движении быстрее — динамика сильнее наклона). */
 export const TILT_MAX_KMH = 40;
 /** Вектор ускорения допустим, если |a| в этих пределах (иначе удар/тряска). */
@@ -109,11 +113,11 @@ const usableExtra = (e: ExtraSignal | undefined, nowMs: number, maxAge = EST_STA
   e && e.quality === 'valid' && e.value !== null && Number.isFinite(e.value) && e.updatedAt !== null && nowMs - e.updatedAt <= maxAge ? e.value : null;
 
 /** Сигнал-оценка: свежесть по EST_STALE_MS (а не по каталогу: UDS медленнее SOME/IP). */
-function est<K extends SignalId>(id: K, value: SignalValueMap[K] | null, at: number | null, nowMs: number): Signal<SignalValueMap[K]> {
+function est<K extends SignalId>(id: K, value: SignalValueMap[K] | null, at: number | null, nowMs: number, staleMs = EST_STALE_MS): Signal<SignalValueMap[K]> {
   const spec = SIGNAL_CATALOG[id];
   const base = { unit: spec.unit, runtimeSource: 'estimated' as const, evidenceStatus: spec.evidence };
   if (value === null || at === null) return { ...base, value: null, updatedAt: null, quality: 'unavailable' };
-  return { ...base, value, updatedAt: at, quality: nowMs - at <= EST_STALE_MS ? 'valid' : 'stale' };
+  return { ...base, value, updatedAt: at, quality: nowMs - at <= staleMs ? 'valid' : 'stale' };
 }
 
 /** Сырые углы датчика по вектору тяжести: тангаж + нос вверх (X вперёд), крен + вправо (Y влево, Z вверх). */
@@ -167,7 +171,7 @@ export class OffroadEstimator {
 
     // наклон
     this.updateTilt(s, x, nowMs, speedKmh);
-    const tilt = this.tilt && nowMs - this.tilt.at <= EST_STALE_MS ? this.tilt : null;
+    const tilt = this.tilt && nowMs - this.tilt.imuAt <= TILT_HOLD_MS ? this.tilt : null;
     put('attitude.pitchDeg', est('attitude.pitchDeg', tilt ? tilt.pitch - (this.calib?.pitch0 ?? 0) : null, tilt ? tilt.imuAt : null, nowMs));
     put('attitude.rollDeg', est('attitude.rollDeg', tilt ? tilt.roll - (this.calib?.roll0 ?? 0) : null, tilt ? tilt.imuAt : null, nowMs));
 
@@ -214,14 +218,14 @@ export class OffroadEstimator {
         heights[w] = v - b;
         heightAt = e.updatedAt;
       }
-      put(`suspensionHeight.${w}`, est(`suspensionHeight.${w}`, heights[w], heights[w] === null ? null : e.updatedAt, nowMs));
+      put(`suspensionHeight.${w}`, est(`suspensionHeight.${w}`, heights[w], heights[w] === null ? null : e.updatedAt, nowMs, 6000));
     }
     const ehc = usableExtra(x.ehcLevel, nowMs, 20000);
     if (ehc !== null && EHC_TO_LEVEL[ehc]) {
       out['suspension.level'] = { ...est('suspension.level', EHC_TO_LEVEL[ehc], x.ehcLevel.updatedAt, nowMs), runtimeSource: 'measured', quality: 'valid' };
     } else {
       const known = WHEELS.map((w) => heights[w]).filter((v): v is number => v !== null);
-      put('suspension.level', est('suspension.level', known.length === 4 ? levelFromHeight(known.reduce((a, b) => a + b, 0) / 4) : null, heightAt, nowMs));
+      put('suspension.level', est('suspension.level', known.length === 4 ? levelFromHeight(known.reduce((a, b) => a + b, 0) / 4) : null, heightAt, nowMs, 6000));
     }
 
     // доля момента
@@ -239,15 +243,15 @@ export class OffroadEstimator {
     }
 
     // DSC / DTC / HDC
-    const fdr = usableExtra(x['dsc.fdr'], nowMs, 8000);
+    const fdr = usableExtra(x['dsc.fdr'], nowMs, STATE_STALE_MS);
     const fdrAt = x['dsc.fdr'].updatedAt;
-    put('dsc.status', est('dsc.status', fdr === null || [0, 1, 3].indexOf(fdr) < 0 ? null : fdr !== 0, fdrAt, nowMs));
-    put('dtc.status', est('dtc.status', fdr === null || [0, 1, 3].indexOf(fdr) < 0 ? null : fdr === 3, fdrAt, nowMs));
-    const hdc = usableExtra(x['hdc.available'], nowMs, 8000);
+    put('dsc.status', est('dsc.status', fdr === null || [0, 1, 3].indexOf(fdr) < 0 ? null : fdr !== 0, fdrAt, nowMs, STATE_STALE_MS));
+    put('dtc.status', est('dtc.status', fdr === null || [0, 1, 3].indexOf(fdr) < 0 ? null : fdr === 3, fdrAt, nowMs, STATE_STALE_MS));
+    const hdc = usableExtra(x['hdc.available'], nowMs, STATE_STALE_MS);
     const anySlip = WHEELS.some((w) => nowMs - this.lastSlipAt[w] <= SLIP_MEMORY_MS);
     const moving = speedKmh !== null && speedKmh > 1 && speedKmh <= HDC_MAX_KMH;
     const hdcStatus: HdcStatus | null = hdc === null ? null : hdc === 0 ? 'off' : electronicBraking && moving && !anySlip ? 'active' : 'standby';
-    put('hdc.status', est('hdc.status', hdcStatus, x['hdc.available'].updatedAt, nowMs));
+    put('hdc.status', est('hdc.status', hdcStatus, x['hdc.available'].updatedAt, nowMs, STATE_STALE_MS));
     return out as unknown as SignalMap;
   }
 
