@@ -102,10 +102,15 @@ export function parseEvent(v: unknown): FrameEvent {
   return { kind: 'frame', frame: { ecu: b[6], uds: b.slice(9) } };
 }
 
+/** Наибольшее число идентификаторов в одном запросе 0x22 (ISO 14229: несколько DID в одном ReadDataByIdentifier). */
+export const MAX_DIDS_PER_READ = 6;
+
 interface Pending {
   readonly ecu: number;
   readonly did: number;
   readonly sid: number;
+  /** Запрос нескольких DID: ответ отдаётся целиком после 0x62 (DID + данные подряд), разбирает читатель. */
+  readonly many: boolean;
   readonly done: (r: ReadResult) => void;
   /** Транспорт принял запрос — с этого момента считается ожидание ответа. */
   sent: boolean;
@@ -175,6 +180,21 @@ export class ReadOnlyTasu {
     return r;
   }
 
+  /**
+   * Прочитать несколько разрешённых идентификаторов ОДНИМ запросом 0x22 (та же служба чтения, тот же белый список):
+   * шина последовательная, и один запрос вместо шести — главный выигрыш частоты. Ответ — байты после 0x62:
+   * DID₁ данные₁ DID₂ данные₂ … (длины известны читателю по схемам). Блок, который так не умеет, отвечает отказом —
+   * читатель переходит на одиночные запросы.
+   */
+  readMany(ecu: number, dids: readonly number[]): Promise<ReadResult> {
+    if (!dids.length || dids.length > MAX_DIDS_PER_READ || dids.some((d) => !allowedRead(ecu, d)) || dids.indexOf(0xf150) >= 0)
+      return Promise.reject(new Error(`read ${ecu.toString(16)}/${dids.map((d) => d.toString(16)).join(',')} is not allowed`));
+    const run = () => this.readNow(ecu, dids[0], SID_READ, dids);
+    const r = this.chain.then(run, run);
+    this.chain = r.catch(() => undefined);
+    return r;
+  }
+
   /** Единственный дополнительный стандартный запрос: DME 0x12, service 01, PID 11 (дроссель).
    * Никаких произвольных SID/PID и записи. Та же последовательная очередь и тайм-ауты, что у UDS. */
   readThrottle(): Promise<ReadResult> {
@@ -224,11 +244,13 @@ export class ReadOnlyTasu {
     }
     if (p.sid === 0x01) {
       if (u[0] === 0x41 && u[1] === 0x11) this.finish({ kind: 'ok', payload: u.slice(2) });
+    } else if (p.many) {
+      if (u[0] === SID_READ + 0x40 && u.length >= 3) this.finish({ kind: 'ok', payload: u.slice(1) });
     } else if (u[0] === SID_READ + 0x40 && u[1] === p.did >> 8 && u[2] === (p.did & 0xff)) this.finish({ kind: 'ok', payload: u.slice(3) });
   }
   private pendingSeen = false;
 
-  private async readNow(ecu: number, did: number, sid = SID_READ): Promise<ReadResult> {
+  private async readNow(ecu: number, did: number, sid = SID_READ, many: readonly number[] | null = null): Promise<ReadResult> {
     if (this.closed) return { kind: 'closed' };
     if (!this.p) return { kind: 'refused', detail: this.initError || 'no TASU proxy' };
     if (!this.avail) return { kind: 'refused', detail: 'TASU unavailable' };
@@ -236,11 +258,12 @@ export class ReadOnlyTasu {
     this.pendingSeen = false;
     const t = this.timing;
     const result = new Promise<ReadResult>((resolve) => {
-      this.pending = { ecu, did, sid, done: resolve, sent: false };
+      this.pending = { ecu, did, sid, many: !!many, done: resolve, sent: false };
     });
     let hard: ReturnType<typeof setTimeout> | null = setTimeout(() => this.finish({ kind: 'timeout' }), t.hardTimeoutMs);
     let reply: ReturnType<typeof setTimeout> | null = null;
-    const params = { sourceAddress: TESTER, targetAddress: ecu, serviceID: sid, subroutineID: 0, udsDataLength: sid === 0x01 ? 1 : 2, udsData: Buffer.from(sid === 0x01 ? [0x11] : [did >> 8, did & 0xff]), deadlockTime: 0 };
+    const data = sid === 0x01 ? [0x11] : (many ?? [did]).reduce<number[]>((a, d) => a.concat([d >> 8, d & 0xff]), []);
+    const params = { sourceAddress: TESTER, targetAddress: ecu, serviceID: sid, subroutineID: 0, udsDataLength: data.length, udsData: Buffer.from(data), deadlockTime: 0 };
     try {
       for (let attempt = 0; this.pending; attempt++) {
         const verdict = verdictOf(await this.signals.call(this.p, TASU_METHOD, params, t.callTimeoutMs));
